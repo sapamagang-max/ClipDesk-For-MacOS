@@ -9,6 +9,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let shortcut: GlobalShortcut
     private let loginItem: LoginItem
     private let directPaste: DirectPaste
+    private lazy var network = NetworkSwitcher(defaults: .standard, openSystemSettings: {
+        let workspace = NSWorkspace.shared
+        guard let settings = workspace.urlForApplication(withBundleIdentifier: "com.apple.systempreferences") else {
+            return false
+        }
+        return workspace.open(settings)
+    }, readProxyStatus: AssistedProxyStatus.read, openShortcutURL: { NSWorkspace.shared.open($0) })
     private var isTerminatingAfterReset = false
     private var restoreFocusOnClose = false
     private var previousApplication: NSRunningApplication?
@@ -25,7 +32,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     private lazy var hostingController: NSHostingController<FoundationPanel> = {
         let controller = NSHostingController(rootView: FoundationPanel(
-            coordinator: coordinator, shortcut: shortcut, loginItem: loginItem, directPaste: directPaste
+            coordinator: coordinator, shortcut: shortcut, loginItem: loginItem, directPaste: directPaste, network: network
         ))
         // AppKit owns the outer size. SwiftUI scrolls tall content inside those bounds.
         controller.sizingOptions = []
@@ -174,6 +181,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc private func suspendCapture(_ notification: Notification) {
+        network.invalidateProxyStatus()
         switch notification.name {
         case NSWorkspace.sessionDidResignActiveNotification: coordinator.suspendSession(.inactive)
         case NSWorkspace.screensDidSleepNotification: coordinator.suspendSession(.display)

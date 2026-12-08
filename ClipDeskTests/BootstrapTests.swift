@@ -84,6 +84,9 @@ final class BootstrapTests: XCTestCase {
         let login = LoginItem(backend: SystemLoginItem())
         let paste = DirectPaste(defaults: defaults, backend: DeniedPasteBackend())
 
+        let network = NetworkSwitcher(defaults: defaults)
+        network.setEnabled(true)
+
         for size in [CGSize(width: 390, height: 510), CGSize(width: 336, height: 368)] {
             for section in SettingsPanel.Section.allCases {
                 let measured = expectation(description: "Layout \(section.rawValue) at \(size)")
@@ -99,7 +102,7 @@ final class BootstrapTests: XCTestCase {
                     }
                 } content: {
                     SettingsPanel(coordinator: coordinator, shortcut: shortcut, loginItem: login,
-                                  directPaste: paste, tab: section)
+                                  directPaste: paste, network: network, tab: section)
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
                             measure("settings", $0)
                         }
@@ -132,6 +135,69 @@ final class BootstrapTests: XCTestCase {
                 XCTAssertLessThan(header.maxY, settings.minY)
                 XCTAssertLessThan(settings.maxY, footer.minY)
                 XCTAssertLessThanOrEqual(footer.maxY, size.height - 15)
+            }
+        }
+    }
+
+    @MainActor
+    func testNetworkFooterFitsSmallPopoverInLightAndDark() async throws {
+        let suite = "clipdesk.test.network-layout." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let network = NetworkSwitcher(defaults: defaults)
+        network.setEnabled(true)
+        let size = CGSize(width: 336, height: 368)
+
+        for scenario in 0..<3 {
+            network.setMode(scenario == 0 ? .assisted : .simulation)
+            if scenario == 2 {
+                try network.save(NetworkProfiles(work: .init(ssid: "Fixture Work"),
+                                                 general: .init(ssid: "Fixture General")))
+                await network.initializeSimulation()
+                XCTAssertEqual(network.verifiedMode, .general)
+            }
+            for scheme in [ColorScheme.light, .dark] {
+                let measured = expectation(description: "Network footer bounds")
+                var frames: [String: CGRect] = [:]
+                func record(_ key: String, _ frame: CGRect) {
+                    let completesSample = frames.count == 2 && frames[key] == nil
+                    frames[key] = frame
+                    if completesSample { measured.fulfill() }
+                }
+                let root = PanelLayout {
+                    Text("ClipDesk")
+                } content: {
+                    Color.clear.onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                        record("clipboard", $0)
+                    }
+                } footer: {
+                    NetworkModeControl(network: network, showSettings: {})
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                            record("network", $0)
+                        }
+                    Button("Pengaturan") {}
+                        .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
+                            record("settings", $0)
+                        }
+                }
+                .environment(\.colorScheme, scheme)
+                let controller = NSHostingController(rootView: root)
+                controller.sizingOptions = []
+                let window = NSWindow(contentRect: CGRect(origin: .zero, size: size),
+                                      styleMask: .borderless, backing: .buffered, defer: false)
+                window.contentViewController = controller
+                window.setContentSize(size)
+                controller.view.layoutSubtreeIfNeeded()
+                await fulfillment(of: [measured], timeout: 2)
+                withExtendedLifetime(window) {}
+                let clipboard = try XCTUnwrap(frames["clipboard"])
+                let footer = try XCTUnwrap(frames["network"])
+                let settings = try XCTUnwrap(frames["settings"])
+                XCTAssertGreaterThan(clipboard.height, 190)
+                XCTAssertLessThan(clipboard.maxY, footer.minY)
+                XCTAssertLessThan(footer.maxY, settings.minY)
+                XCTAssertLessThanOrEqual(footer.maxX, size.width - 15)
+                XCTAssertLessThanOrEqual(settings.maxY, size.height - 15)
             }
         }
     }

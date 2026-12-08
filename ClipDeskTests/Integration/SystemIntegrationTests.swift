@@ -386,3 +386,266 @@ final class SystemIntegrationTests: XCTestCase {
         do { try FileManager.default.removeItem(at: url) } catch { XCTFail("Fixture cleanup failed") }
     }
 }
+
+@MainActor
+final class NetworkSimulationTests: XCTestCase {
+    private func setup(_ service: any NetworkSimulationService) throws -> (NetworkSwitcher, UserDefaults, String) {
+        let name = "clipdesk.network.fixture." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        return (NetworkSwitcher(defaults: defaults, service: service), defaults, name)
+    }
+
+    private var profiles: NetworkProfiles {
+        NetworkProfiles(work: NetworkProfileDraft(ssid: "Fixture Work",
+                                                  http: .init(enabled: true, host: "proxy.example", port: "8080")),
+                        general: NetworkProfileDraft(ssid: "Fixture General"))
+    }
+
+    func testOptInValidationPersistenceAndVerifiedToggle() async throws {
+        let service = MockNetworkService()
+        let (network, defaults, name) = try setup(service)
+        defer { defaults.removePersistentDomain(forName: name) }
+        await network.select(.work)
+        XCTAssertFalse(network.enabled)
+        XCTAssertNil(network.observed)
+        network.setEnabled(true)
+        network.setMode(.simulation)
+
+        var invalid = profiles
+        invalid.work.http.host = "https://user:password@proxy.example"
+        XCTAssertThrowsError(try network.save(invalid)) { XCTAssertEqual($0 as? NetworkIssue, .invalidProxy) }
+        invalid = profiles
+        invalid.general.ssid = invalid.work.ssid
+        XCTAssertThrowsError(try network.save(invalid)) { XCTAssertEqual($0 as? NetworkIssue, .duplicateSSID) }
+        try network.save(profiles)
+        await network.refresh()
+        XCTAssertNil(network.verifiedMode)
+        await network.select(.work)
+        XCTAssertNil(network.verifiedMode)
+
+        await network.initializeSimulation()
+        XCTAssertEqual(network.verifiedMode, .general)
+        await network.select(.work)
+        XCTAssertEqual(network.verifiedMode, .work)
+        let applied = try await service.read()
+        XCTAssertEqual(applied.profile?.http?.port, 8080)
+        await network.select(.work)
+        let unchanged = try await service.read()
+        XCTAssertEqual(unchanged, applied)
+        await network.restoreBackup()
+        XCTAssertEqual(network.verifiedMode, .general)
+        network.setEnabled(false)
+        XCTAssertNil(network.observed)
+        let reopened = NetworkSwitcher(defaults: defaults, service: service)
+        XCTAssertEqual(reopened.profiles, profiles)
+        XCTAssertFalse(reopened.enabled)
+    }
+
+    func testUnrecognizedProfileIsNeverOverwrittenAndDisabledProxyIsNotStored() async throws {
+        let service = FailingNetworkSimulation()
+        let (network, defaults, name) = try setup(service)
+        defer { defaults.removePersistentDomain(forName: name) }
+        network.setEnabled(true)
+        network.setMode(.simulation)
+        var drafts = profiles
+        drafts.general.http.host = "unused-proxy.example"
+        drafts.general.http.port = "9876"
+        try network.save(drafts)
+        let data = try XCTUnwrap(defaults.data(forKey: "networkSwitcher.profiles"))
+        XCTAssertNil(String(decoding: data, as: UTF8.self).range(of: "unused-proxy.example"))
+        XCTAssertEqual(network.profiles.general.http, NetworkProxyDraft())
+        await network.initializeSimulation()
+
+        let external = NetworkSnapshot(profile: .init(ssid: "Fixture External", http: nil, https: nil))
+        service.current = external
+        await network.select(.work)
+        XCTAssertEqual(network.issue, .changed)
+        XCTAssertNil(network.verifiedMode)
+        XCTAssertEqual(service.current, external)
+        XCTAssertEqual(service.switchAttempts, 1)
+    }
+
+    func testBackupFailureLeavesProfileIntactAndVerificationFailureRollsBack() async throws {
+        let service = FailingNetworkSimulation()
+        let (network, defaults, name) = try setup(service)
+        defer { defaults.removePersistentDomain(forName: name) }
+        network.setEnabled(true)
+        network.setMode(.simulation)
+        try network.save(profiles)
+        await network.initializeSimulation()
+        let initial = service.current
+
+        service.failBackup = true
+        await network.select(.work)
+        XCTAssertEqual(network.issue, .backupFailed)
+        XCTAssertEqual(service.current, initial)
+
+        service.failBackup = false
+        service.onBackup = { [weak network] in await network?.select(.general) }
+        service.failVerification = true
+        await network.select(.work)
+        XCTAssertEqual(network.issue, .rolledBack)
+        XCTAssertEqual(network.verifiedMode, .general)
+        XCTAssertEqual(service.switchAttempts, 2)
+
+        service.failVerification = true
+        service.externalChange = true
+        await network.select(.work)
+        XCTAssertEqual(network.activity, .recoveryRequired)
+        XCTAssertNil(network.verifiedMode)
+        XCTAssertNil(service.current.profile)
+    }
+}
+
+@MainActor
+private final class FailingNetworkSimulation: NetworkSimulationService {
+    var current = NetworkSnapshot(profile: nil)
+    var failBackup = false
+    var failVerification = false
+    var externalChange = false
+    var onBackup: (() async -> Void)?
+    private(set) var switchAttempts = 0
+    private var failNextRead = false
+
+    func read() async throws -> NetworkSnapshot {
+        if failNextRead {
+            failNextRead = false
+            throw NetworkIssue.verificationFailed
+        }
+        return current
+    }
+
+    func backup(_ snapshot: NetworkSnapshot) async throws {
+        if failBackup { throw NetworkIssue.backupFailed }
+        await onBackup?()
+    }
+
+    func switchProfile(_ profile: NetworkProfile, expected: NetworkSnapshot) async throws -> NetworkSnapshot {
+        guard current == expected else { throw NetworkIssue.changed }
+        switchAttempts += 1
+        let receipt = NetworkSnapshot(profile: profile)
+        current = externalChange ? NetworkSnapshot(profile: nil) : receipt
+        failNextRead = failVerification
+        return receipt
+    }
+
+    func restore(_ snapshot: NetworkSnapshot, expected: NetworkSnapshot) async throws {
+        guard current == expected else { throw NetworkIssue.changed }
+        current = NetworkSnapshot(profile: snapshot.profile)
+    }
+}
+
+@MainActor
+final class AssistedNetworkTests: XCTestCase {
+    private actor ProxyFixture {
+        var reads = 0
+
+        func read() -> AssistedProxyStatus {
+            reads += 1
+            return AssistedProxyStatus(flags: [
+                "HTTPEnable": 1, "HTTPSEnable": 0, "ProxyAutoConfigEnable": 3,
+                "HTTPProxy": "proxy.example"
+            ])
+        }
+    }
+
+    func testSleepInvalidationDiscardsAnInFlightProxyReading() async throws {
+        let name = "clipdesk.test.proxy-invalidation." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let started = expectation(description: "Read started")
+        let network = NetworkSwitcher(defaults: defaults, readProxyStatus: {
+            started.fulfill()
+            try? await Task.sleep(for: .milliseconds(150))
+            return AssistedProxyStatus(flags: ["HTTPEnable": 1])
+        })
+        network.setEnabled(true)
+        let read = Task { await network.checkProxyStatus() }
+        await fulfillment(of: [started], timeout: 2)
+        network.invalidateProxyStatus()
+        await read.value
+        XCTAssertNil(network.proxyStatus)
+        XCTAssertNil(network.proxyCheckedAt)
+    }
+
+    func testApprovedShortcutOnlyOpensFromExplicitAssistedAction() throws {
+        let name = "clipdesk.test.approved-shortcut." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        var requests: [URL] = []
+        let network = NetworkSwitcher(defaults: defaults, openShortcutURL: {
+            requests.append($0)
+            return true
+        })
+        XCTAssertFalse(network.runApprovedShortcut())
+        network.setEnabled(true)
+        XCTAssertFalse(network.saveActions(work: "A", personal: "a"))
+        XCTAssertFalse(network.saveActions(work: "A", personal: ""))
+        XCTAssertTrue(network.saveActions(work: "A", personal: "B"))
+        XCTAssertTrue(requests.isEmpty)
+        XCTAssertTrue(network.runMode(.work))
+        XCTAssertTrue(network.workSelected)
+        XCTAssertTrue(network.runMode(.personal))
+        XCTAssertFalse(network.workSelected)
+        XCTAssertEqual(requests.map { $0.query }, ["name=A", "name=B"])
+        requests.removeAll()
+        XCTAssertTrue(network.saveActions(work: "", personal: ""))
+        XCTAssertFalse(network.runMode(.work))
+        XCTAssertNil(network.requestedAction)
+        XCTAssertFalse(network.saveApprovedShortcutName("Dua\nbaris"))
+        XCTAssertTrue(network.saveApprovedShortcutName("  Jaringan & Uji  "))
+        XCTAssertTrue(requests.isEmpty)
+        XCTAssertTrue(network.runApprovedShortcut())
+        let url = try XCTUnwrap(requests.first)
+        let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
+        XCTAssertEqual(components.scheme, "shortcuts")
+        XCTAssertEqual(components.host, "run-shortcut")
+        XCTAssertEqual(components.queryItems, [URLQueryItem(name: "name", value: "Jaringan & Uji")])
+        XCTAssertNil(network.verifiedMode)
+
+        network.setMode(.simulation)
+        XCTAssertFalse(network.runApprovedShortcut())
+        network.setMode(.assisted)
+        XCTAssertTrue(network.saveApprovedShortcutName(""))
+        XCTAssertFalse(network.runApprovedShortcut())
+        XCTAssertEqual(requests.count, 1)
+    }
+
+    func testAssistedChecksAreExplicitAndNeverSetVerifiedMode() async throws {
+        let name = "clipdesk.test.assisted." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+        let fixture = ProxyFixture()
+        var opened = 0
+        let network = NetworkSwitcher(defaults: defaults, openSystemSettings: {
+            opened += 1
+            return true
+        }, readProxyStatus: { await fixture.read() })
+
+        XCTAssertEqual(network.mode, .assisted)
+        await network.checkProxyStatus()
+        XCTAssertFalse(network.openAssistedSettings())
+        network.setEnabled(true)
+        await network.refresh()
+        let startupReads = await fixture.reads
+        XCTAssertEqual(startupReads, 0)
+        XCTAssertEqual(opened, 0)
+        await network.checkProxyStatus()
+        XCTAssertEqual(network.proxyStatus?.http, true)
+        XCTAssertEqual(network.proxyStatus?.https, false)
+        XCTAssertNil(network.proxyStatus?.automaticConfiguration)
+        XCTAssertNil(network.proxyStatus?.autoDiscovery)
+        XCTAssertNotNil(network.proxyCheckedAt)
+        XCTAssertNil(network.verifiedMode)
+
+        XCTAssertTrue(network.openAssistedSettings())
+        XCTAssertEqual(opened, 1)
+        XCTAssertNil(network.proxyCheckedAt)
+        network.setMode(.simulation)
+        await network.checkProxyStatus()
+        XCTAssertFalse(network.openAssistedSettings())
+        let finalReads = await fixture.reads
+        XCTAssertEqual(finalReads, 1)
+        XCTAssertEqual(NetworkSwitcher(defaults: defaults).mode, .simulation)
+    }
+}

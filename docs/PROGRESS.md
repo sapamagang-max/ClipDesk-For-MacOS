@@ -1,5 +1,64 @@
 # Progres pengembangan
 
+## Pintasan jaringan satu klik
+
+Assisted Mode dapat menyimpan nama pintasan macOS yang sudah tersedia dan diizinkan untuk profil terkait. Setelah nama tersimpan, tombol panel meminta Shortcuts menjalankan pintasan melalui URL resmi. Hasil pembukaan URL tidak menentukan status Wi-Fi atau proxy. Settings tetap menyediakan akses manual dan pembacaan proxy. Konfigurasi serta kredensial jaringan tidak diimpor dari dokumen pengguna.
+
+Build Release ARM64 lulus dengan `xcodebuild -scheme ClipDesk -configuration Release -destination 'platform=macOS,arch=arm64' build`. Suite `xcodebuild -scheme ClipDesk -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO test` lulus 68 tes (`.build/ApprovedShortcut.xcresult)). Fixture memeriksa encoding nama, pemanggilan eksplisit, penolakan di Simulasi, pelepasan nama, dan status jaringan tetap tidak terverifikasi setelah URL diminta. Implementasi atau pengujian pintasan perpindahan aktual belum tersedia. [Panduan Shortcuts Apple](https://support.apple.com/guide/shortcuts-mac/run-a-shortcut-using-a-url-scheme-apd624386f42/mac)
+
+## Network Switcher 7E · Regresi dan keamanan
+
+- Sleep dan sesi tidak aktif membatalkan validitas snapshot proxy, termasuk hasil pembacaan yang masih berjalan.
+- Simulasi menolak perpindahan biasa jika profil yang baru teramati tidak cocok dengan pasangan profil tersimpan. Pengaturan mengosongkan host dan port proxy nonaktif sebelum menyimpan ulang profil.
+- Regresi di `SystemIntegrationTests.swift` mencakup perubahan profil eksternal, minimisasi preferensi, serta hasil Assisted yang tiba setelah sleep. Suite lengkap memakai clipboard dan layanan jaringan sintetis.
+- Pemeriksaan source modul menunjukkan pembacaan flag SystemConfiguration dan pembukaan Pengaturan Sistem atas aksi pengguna. Pemeriksaan signature Release memastikan App Sandbox aktif dan entitlement koneksi keluar serta Location tidak disertakan.
+
+Dengan Xcode penuh, `xcodebuild -scheme ClipDesk -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO test` lulus 67 tes, 0 gagal, 0 dilewati (`.build/Network7E.xcresult`). `xcodebuild -scheme ClipDesk -configuration Release -destination 'platform=macOS,arch=arm64' build` lulus. `codesign --verify --strict` lulus. Produk berisi slice arm64 dan x86_64.
+
+Pengukuran idle memakai harness Swift 6 teroptimasi yang memuat core aktual, dengan satu proses per mode dan jendela tunggu 5 detik. Puncak RSS dari `/usr/bin/time -l` adalah 7,19 MiB untuk OFF, 7,23 MiB untuk Assisted, dan 7,56 MiB untuk Simulasi. CPU user dan system tercatat 0,00 detik pada resolusi alat. Angka mencakup startup harness. Log ada di `.build/Network7EAudit/`. Angka ini belum memvalidasi overhead atau latensi UI untuk aplikasi penuh.
+
+Uji perangkat nyata T18, perpindahan Wi-Fi dan proxy otomatis, serta pengukuran idle aplikasi penuh belum terverifikasi. Fase ini hanya mendukung Assisted dan Simulasi, dengan flag default OFF.
+
+## Tombol Ganti Wi-Fi dan kompilasi Network Switcher
+
+Assisted Mode menampilkan tombol Ganti Wi-Fi langsung di panel utama. Tombol membuka Pengaturan Sistem, sedangkan ikon pengaturan menuju panduan dan status proxy ClipDesk. Pembaca proxy ditempatkan bersama core Network Switcher agar target memakai satu berkas Swift untuk layanan dan tipe status.
+
+Build Release ARM64 berhasil dengan `xcodebuild -scheme ClipDesk -configuration Release -destination 'platform=macOS,arch=arm64' build`. Suite `xcodebuild -scheme ClipDesk -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO test` lulus 65 tes (`.build/AssistedShortcut.xcresult`), termasuk tata letak Assisted dan Simulasi pada popover sempit. Klik pada sesi aktif dan tampilan penanda lama di editor Xcode belum diperiksa langsung. Switching runtime dan penulisan proxy masih memerlukan jalur resmi yang kompatibel dengan App Sandbox.
+
+## Network Switcher 7D · Assisted Mode dan status proxy
+
+Settings menyimpan pilihan Assisted atau Simulasi. Assisted menjadi pilihan awal setelah modul diaktifkan. Panel membuka panduan Assisted melalui baris Jaringan. Tombol Buka Pengaturan Sistem memakai NSWorkspace atas permintaan pengguna. Pemilihan Wi-Fi, Network Location, dan perubahan proxy tetap dilakukan dari System Settings sesuai persetujuan IT.
+
+Tombol Periksa status proxy sistem membaca flag global HTTP, HTTPS, PAC dan deteksi otomatis melalui SystemConfiguration. Pembacaan satu kali ini berjalan di luar main actor. Status yang tidak tersedia atau format flag yang tidak dikenal ditampilkan sebagai tidak diketahui. Tampilan menyertakan waktu pemeriksaan. Hasil pembacaan berada di memori, dan dihapus saat membuka Pengaturan Sistem, menonaktifkan modul atau berganti mode. Modul tidak menentukan SSID, profil aktif, keterjangkauan internet, atau efektivitas proxy untuk suatu aplikasi dari flag global. Tidak ada perubahan entitlements, deklarasi izin Lokasi, atau operasi tulis konfigurasi jaringan.
+
+Uji Assisted memakai pembaca dan pembuka sistem yang diinjeksi. Pengujian mencakup pemanggilan eksplisit, pembatasan saat modul mati atau di Simulasi, interpretasi flag, dan invalidasi snapshot. Skema izin nyata untuk switching otomatis, persetujuan IT, Network Location terpisah dan status MDM masih belum terverifikasi. Switching nyata masih menunggu gate 7D.
+
+Build Release ARM64 berhasil dengan `xcodebuild -scheme ClipDesk -configuration Release -destination 'platform=macOS,arch=arm64' build`. Suite `xcodebuild -scheme ClipDesk -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO test` lulus 65 tes tanpa kegagalan atau skip (`.build/Network7DVerified.xcresult`). Pembacaan proxy sistem dan penekanan tombol pada sesi pengguna belum diuji langsung.
+
+Referensi [SystemConfiguration](https://developer.apple.com/documentation/systemconfiguration/scdynamicstore-gb2), [Network Locations](https://support.apple.com/en-us/105129) dan [Pengaturan proxy macOS](https://support.apple.com/guide/mac-help/change-proxy-settings-on-mac-mchlp2591/mac).
+
+## Network Switcher 7C · Antarmuka simulasi
+
+Baris Mode Kerja di footer memakai toggle native hanya ketika profil mock sudah terverifikasi. Saat memproses, baris memperlihatkan tahap aktual dengan indikator yang mengikuti Reduce Motion. Status penyiapan, belum terverifikasi dan pemulihan membuka halaman Network Switcher. Pengaturan menempatkan ringkasan dan pemulihan sebelum profil Kerja/Umum yang dapat dibuka secara terpisah. Assisted Mode dapat dibuka dari bagian tersendiri.
+
+Perubahan UI berada di `NetworkViews.swift`. Fixture `BootstrapTests.testNetworkFooterFitsSmallPopoverInLightAndDark` mencakup geometri 336 × 368 pt pada tema terang dan gelap, dengan dan tanpa profil terverifikasi. Pengujian VoiceOver secara interaktif dan switching jaringan aktual belum dilakukan. Tahap ini menjalankan layanan mock.
+
+Build Release arm64 lulus dengan `xcodebuild -scheme ClipDesk -configuration Release -destination 'platform=macOS,arch=arm64' build` menggunakan Xcode penuh. Percobaan dalam sandbox sesi gagal mengakses identitas signing, lalu build bertanda tangan lulus dengan izin eksekusi Xcode. Suite `xcodebuild -scheme ClipDesk -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO test` mencatat 64 lulus, 0 gagal, 0 dilewati (`.build/Network7CVerified.xcresult`).
+
+## Network Switcher 7B · Simulasi dan Assisted Mode
+
+Modul Network Switcher bersifat opsional dan dimulai OFF. Pengaturan menyimpan profil uji Kerja dan Umum secara lokal dengan namespace `networkSwitcher.*`. Validasi memeriksa SSID berbeda, panjang SSID dan hostname/IPv4 serta port HTTP/HTTPS. Klik Mulai simulasi dari profil Umum untuk menampilkan satu toggle Mode Kerja di panel. Label simulasi dan status verifikasi berasal dari snapshot mock. Backup berada di memori untuk satu transaksi terakhir dan tersedia untuk pemulihan di Settings. Peluncuran ulang memerlukan inisialisasi simulasi lagi.
+
+Transaksi menunggu backup, memeriksa revisi sebelum switching, memverifikasi hasil, dan mencoba rollback bersyarat ketika verifikasi gagal. Jika kondisi sudah berubah, status pemulihan mencegah switching lanjutan. Assisted Mode membuka Pengaturan Sistem atas permintaan pengguna untuk pemilihan jaringan dan proxy resmi. Persetujuan IT, Network Location terpisah dan status MDM belum dikonfirmasi. Kemampuan switching otomatis aktual dan uji jaringan nyata tetap tertunda.
+
+Berkas baru berada di `ClipDesk/Features/NetworkSwitcher/`. AppDelegate memasang layanan mock dan pembuka Settings. FoundationPanel dan SettingsPanel menampilkan kontrol. NetworkSimulationTests di SystemIntegrationTests mencakup flag, validasi, preferensi, verifikasi, klik ulang, backup gagal, rollback dan perubahan eksternal. BootstrapTests memeriksa geometri Settings pada dua ukuran panel.
+
+Build Release arm64 lulus dengan `xcodebuild -scheme ClipDesk -configuration Release -destination 'platform=macOS,arch=arm64' build`. Regresi arm64 dengan `xcodebuild -scheme ClipDesk -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO test` mencatat 63 lulus, 0 gagal, 0 dilewati (`.build/Network7BVerified.xcresult`). Gestur popover, VoiceOver, pembukaan Assisted Mode secara manual dan performa idle belum diukur.
+
+## Network Switcher 7A · 8 Desember 2026
+
+Audit selesai. Build Release arm64 berhasil dan 61 XCTest baseline lulus. Tahap core mock layak dilanjutkan setelah review pemilik. Switching nyata menunggu validasi sandbox dan persetujuan administrator. Lihat [laporan kelayakan](NETWORK_SWITCHER_FEASIBILITY.md) dan [rencana integrasi](NETWORK_SWITCHER_IMPLEMENTATION_PLAN.md).
+
 ## Perekaman otomatis · 8 Desember 2026
 
 Pilihan eksplisit rekam otomatis dari sumber tidak dikenal tersimpan lintas peluncuran. Perekaman berhenti selama sesi tidak aktif dan memakai baseline clipboard baru setelah bangun. Jeda manual dan penolakan izin tetap berlaku. Cabut persetujuan atau reset mematikan pilihan. Login item dapat diaktifkan terpisah dari Pengaturan.
@@ -492,3 +551,11 @@ xcrun vtool -show-build "$app/Contents/MacOS/ClipDesk"
 - Pilih bundle ID stabil dan identitas signing bersama pemilik untuk menjalankan round trip Keychain dalam App Sandbox.
 - Bangun fondasi menu bar dan lifecycle, onboarding, pause, privacy policy, serta encrypted store. Uji dengan fixture dan fake sesuai T01–T02, T09–T11, T16–T17. Capture nyata menunggu gate privacy, crypto, dan store.
 - Lengkapi smoke interaktif menu bar termasuk quit. Uji general pasteboard hanya dalam sesi yang disetujui, dengan fixture sintetis. Validasi pengiriman serta konflik hotkey lintas aplikasi pada Phase 5, dan runtime macOS 14 sebelum klaim dukungan.
+
+## 2026-12-08 · Kerja dan Santai
+
+NetworkViews dan NetworkSwitcher kini menerima pasangan nama pintasan lokal, mempertahankan pintasan tunggal lama dan membuka konfigurasi internal jika belum diatur. Hanya nama yang dikirim. Xcode 27.2, SDK 27.2, `xcodebuild -scheme ClipDesk -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO test` berhasil, 68 tes tanpa kegagalan. Fixture menguji dua URL berbeda, validasi dan pelepasan. Belum ada eksekutor jaringan aktual, verifikasi SSID, atau rollback nyata. Perlu keputusan izin otomasi eksternal dan profil tujuan sebelum uji langsung.
+
+## 2026-12-08 · Sakelar Mode Kerja
+
+Panel Assisted memakai satu sakelar permintaan ON/OFF. Pintasan tunggal tersedia di Settings. Build pertama gagal karena teks terselip di AppDelegate, dikoreksi. Ulang `xcodebuild -scheme ClipDesk -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO test` lulus 68 tes termasuk arah sakelar dengan URL tiruan. Pembukaan URL tidak memverifikasi keberadaan pintasan. Otomasi nyata dan pengujian dua profil masih menunggu izin dan konfigurasi.

@@ -7,6 +7,8 @@ struct FoundationPanel: View {
     let shortcut: GlobalShortcut
     let loginItem: LoginItem
     let directPaste: DirectPaste
+    let network: NetworkSwitcher
+    @State private var settingsTab: SettingsPanel.Section = .general
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @State private var showingSettings = false
     @State private var reviewingConsent = false
@@ -50,7 +52,7 @@ struct FoundationPanel: View {
             }
         } content: {
             if showingSettings {
-                SettingsPanel(coordinator: coordinator, shortcut: shortcut, loginItem: loginItem, directPaste: directPaste)
+                SettingsPanel(coordinator: coordinator, shortcut: shortcut, loginItem: loginItem, directPaste: directPaste, network: network, tab: settingsTab)
             } else if coordinator.security == .ready && coordinator.consent != .undecided && !reviewingConsent {
                 controls
             } else {
@@ -68,6 +70,12 @@ struct FoundationPanel: View {
                 }
             }
         } footer: {
+            if network.enabled && !showingSettings && !coordinator.workspaceEditorOpen {
+                NetworkModeControl(network: network) {
+                    settingsTab = .network
+                    showingSettings = true
+                }
+            }
             PanelActionRow {
                 Button("Keluar dari ClipDesk", systemImage: "power") {
                     NSApplication.shared.terminate(nil)
@@ -78,6 +86,7 @@ struct FoundationPanel: View {
                 .keyboardShortcut("q", modifiers: .command)
                 Spacer(minLength: 0).frame(maxHeight: 0)
                 Button(showingSettings ? "Kembali" : "Pengaturan", systemImage: showingSettings ? "chevron.left" : "gearshape") {
+                    settingsTab = .general
                     showingSettings.toggle()
                 }
                 .labelStyle(.iconOnly)
@@ -95,6 +104,7 @@ struct FoundationPanel: View {
             }
         }
         .tint(.indigo)
+        .task(id: network.enabled && network.mode == .simulation) { await network.refresh() }
         .preferredColorScheme(coordinator.appearance == .system ? nil : coordinator.appearance == .dark ? .dark : .light)
         .onChange(of: coordinator.consent) { _, consent in
             if consent != .history && tab == .history { tab = .saved }
