@@ -1,0 +1,9 @@
+# ADR 0003 — Clipboard tekstual dan riwayat Phase 2
+
+Ditetapkan 5 Desember 2026.
+
+- Satu loop main actor mengambil snapshot AppKit dengan token stabil dan pemeriksaan metadata untuk semua item sebelum meminta bytes. Satu operasi repository menunggu selesai sebelum tick berikutnya. API clipboard tidak mengidentifikasi penulis. Frontmost app digunakan untuk menolak aplikasi yang dikecualikan dan perubahan fokus, sementara penulis tetap diklasifikasikan sebagai sumber tidak dikenal. Capture sumber tidak dikenal memerlukan persetujuan eksplisit. Mulai 8 Desember 2026, opsi rekam otomatis menyimpan persetujuan ini sampai dimatikan, dicabut, atau data direset.
+- Simpan payload tekstual terkanonisasi dalam envelope ber-AAD khusus history. JSON dengan urutan array terjaga dan kunci terurut memberi fingerprint HMAC stabil. Preview didekripsi sesuai kebutuhan untuk 30 item terbaru. Tambahan model history memakai migrasi ringan v1 → v2.
+- Maksimum sementara 40 KiB raw per transaksi dan 2.000 item untuk mempertahankan batas envelope kecil Phase 1 selama Phase 2. Format rich memerlukan fallback teks untuk pemeriksaan. Di atas batas, transaksi dilewati. Dukung batas PRD yang lebih besar bersama blob storage, kuota, dan retensi Phase 3.
+- Restore menyiapkan semua item sebelum menulis dan memakai token yang dikembalikan clear sebagai ownership token. Jika penulisan AppKit gagal setelah clear, tampilkan status gagal. OS tidak menyediakan transaksi rollback untuk general pasteboard. Tidak pernah membuka URL, merender rich content, atau mengirim Command+V.
+- Bukti tersedia dalam tes board privat, fake clipboard, dan store sementara. macOS 14 memakai aksi mulai eksplisit tanpa API `accessBehavior` yang baru tersedia pada macOS 15.4. Runtime macOS 14, clipboard pengguna, dan kompatibilitas office belum diuji. [Dokumentasi NSPasteboard](https://developer.apple.com/documentation/appkit/nspasteboard/accessbehavior-swift.enum)
