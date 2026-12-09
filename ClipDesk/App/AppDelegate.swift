@@ -9,16 +9,26 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     private let shortcut: GlobalShortcut
     private let loginItem: LoginItem
     private let directPaste: DirectPaste
-    private lazy var network = NetworkSwitcher(defaults: .standard, openSystemSettings: {
+    private lazy var proxy = ProxySwitcher(defaults: .standard, openSystemSettings: {
         let workspace = NSWorkspace.shared
+        if let networkURL = URL(string: "x-apple.systempreferences:com.apple.Network-Settings.extension"),
+           workspace.open(networkURL) {
+            return true
+        }
         guard let settings = workspace.urlForApplication(withBundleIdentifier: "com.apple.systempreferences") else {
             return false
         }
         return workspace.open(settings)
-    }, readProxyStatus: AssistedProxyStatus.read, openShortcutURL: { NSWorkspace.shared.open($0) })
+    })
     private var isTerminatingAfterReset = false
     private var restoreFocusOnClose = false
     private var previousApplication: NSRunningApplication?
+    private lazy var expandedController = ExpandedWorkspaceWindowController(
+        coordinator: coordinator,
+        directPaste: directPaste,
+        proxy: proxy,
+        openProxySettings: { [weak self] in self?.openPopoverSettings(.proxy) }
+    )
 
     private(set) lazy var popover: NSPopover = {
         let popover = NSPopover()
@@ -31,13 +41,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }()
 
     private lazy var hostingController: NSHostingController<FoundationPanel> = {
-        let controller = NSHostingController(rootView: FoundationPanel(
-            coordinator: coordinator, shortcut: shortcut, loginItem: loginItem, directPaste: directPaste, network: network
-        ))
+        let controller = NSHostingController(rootView: makeFoundationPanel())
         // AppKit owns the outer size. SwiftUI scrolls tall content inside those bounds.
         controller.sizingOptions = []
         return controller
     }()
+
+    private func makeFoundationPanel(openSettingsSignal: UUID = UUID(),
+                                     section: SettingsPanel.Section = .general) -> FoundationPanel {
+        FoundationPanel(
+            coordinator: coordinator,
+            shortcut: shortcut,
+            loginItem: loginItem,
+            directPaste: directPaste,
+            proxy: proxy,
+            openExpanded: { [weak self] tab in self?.openExpandedWindow(tab: tab) },
+            openSettingsSignal: openSettingsSignal,
+            requestedSettingsSection: section
+        )
+    }
+
+    private func openExpandedWindow(tab: WorkspaceTab) {
+        restoreFocusOnClose = false
+        let screen = statusItem?.button?.window?.screen ?? NSScreen.main
+        if popover.isShown { popover.performClose(nil) }
+        expandedController.show(tab: tab, relativeTo: screen)
+    }
+
+    private func openPopoverSettings(_ section: SettingsPanel.Section) {
+        hostingController.rootView = makeFoundationPanel(openSettingsSignal: UUID(), section: section)
+        if !popover.isShown, let button = statusItem?.button {
+            NSApplication.shared.activate()
+            let screen = button.window?.screen ?? NSScreen.main
+            popover.contentSize = Self.panelSize(for: screen?.visibleFrame)
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        }
+    }
 
     static func panelSize(for visibleFrame: CGRect?) -> CGSize {
         let frame = visibleFrame ?? CGRect(x: 0, y: 0, width: 800, height: 600)
@@ -54,6 +93,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     static func main() {
+        LegacySandboxMigration.migrateIfNeeded(bundleID: Bundle.main.bundleIdentifier ?? "", defaults: .standard)
         let app = NSApplication.shared
         let coordinator = AppCoordinator(
             defaults: .standard,
@@ -111,6 +151,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         item.button?.action = #selector(togglePanel)
         statusItem = item
         coordinator.statusDidChange = { [weak self] in self?.updateStatusItem() }
+        proxy.statusDidChange = { [weak self] in self?.updateStatusItem() }
         coordinator.closePanel = { [weak self] in self?.closePanelReturningFocus() }
         coordinator.scheduleDirectPaste = { [weak self] clipboardUnchanged in
             guard let self else { return false }
@@ -121,7 +162,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         coordinator.start()
         shortcut.togglePanel = { [weak self] in self?.togglePanel() }
-        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil { shortcut.start() }
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil {
+            shortcut.start()
+            proxy.startMonitoringIfNeeded()
+            Task { await proxy.refresh() }
+        }
     }
 
     @objc func togglePanel() {
@@ -133,6 +178,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         }
         if popover.isShown {
             closePanelReturningFocus()
+        } else if expandedController.isVisible {
+            expandedController.closeAnimated()
         } else if let button = statusItem?.button {
             directPaste.cancel()
             let frontmost = NSWorkspace.shared.frontmostApplication
@@ -150,6 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     func popoverDidShow(_ notification: Notification) {
         hostingController.view.window?.makeKey()
         coordinator.panelOpened()
+        Task { await proxy.refresh() }
     }
 
     private func closePanelReturningFocus() {
@@ -170,6 +218,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func popoverDidClose(_ notification: Notification) {
         coordinator.panelClosed()
+        proxy.invalidate()
         let previous = previousApplication
         previousApplication = nil
         let shouldRestore = restoreFocusOnClose
@@ -181,7 +230,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
     }
 
     @objc private func suspendCapture(_ notification: Notification) {
-        network.invalidateProxyStatus()
+        proxy.invalidate(reason: .sessionSuspended)
         switch notification.name {
         case NSWorkspace.sessionDidResignActiveNotification: coordinator.suspendSession(.inactive)
         case NSWorkspace.screensDidSleepNotification: coordinator.suspendSession(.display)
@@ -190,6 +239,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         previousApplication = nil
         directPaste.cancel()
         if popover.isShown { popover.close() }
+        expandedController.closeImmediately()
     }
 
     @objc private func resumeSession(_ notification: Notification) {
@@ -217,6 +267,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         shortcut.stop()
         directPaste.cancel()
+        proxy.stopMonitoring()
+        proxy.statusDidChange = nil
+        proxy.invalidate(reason: .sessionSuspended)
         coordinator.statusDidChange = nil
         coordinator.stop()
         if let statusItem {
@@ -258,7 +311,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
             description = coordinator.isCapturing ? "Perekaman aktif" : "Perekaman berhenti"
         }
 
-        let label = "ClipDesk · \(description)"
+        var proxySuffix = ""
+        if proxy.enabled {
+            switch proxy.officeWiFiStatus {
+            case .alignedOffice(let ssid):
+                proxySuffix = " · \(ssid) (Mode Kerja aktif)"
+            case .officeWithoutProxy(let ssid):
+                proxySuffix = " · Perhatian: \(ssid) tanpa proxy"
+            case .externalWithProxy(let ssid):
+                proxySuffix = " · Perhatian: proxy aktif di \(ssid)"
+            case .externalNormal, .disconnected, .unavailable:
+                if proxy.status == .enabled {
+                    proxySuffix = " · Mode Kerja aktif"
+                }
+            }
+        }
+        let label = "ClipDesk · \(description)\(proxySuffix)"
         let image = NSImage(systemSymbolName: symbol, accessibilityDescription: label)
         image?.isTemplate = true
         button.image = image

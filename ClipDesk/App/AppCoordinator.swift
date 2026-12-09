@@ -41,7 +41,7 @@ final class AppCoordinator {
         case ready
     }
 
-    static let consentKey = "clipdesk.captureConsent"
+    nonisolated static let consentKey = "clipdesk.captureConsent"
     static let pauseKey = "clipdesk.manualPause"
     private static let automaticCaptureKey = "clipdesk.automaticCapture"
     static let imagesKey = "clipdesk.saveImages"
@@ -109,7 +109,9 @@ final class AppCoordinator {
     @ObservationIgnored private var monitorTask: Task<Void, Never>?
     @ObservationIgnored private var panelTask: Task<Void, Never>?
     @ObservationIgnored private var engine: ClipboardEngine?
-    private var panelVisible = false
+    private var popoverVisible = false
+    private var expandedVisible = false
+    private var panelVisible: Bool { popoverVisible || expandedVisible }
 
     @ObservationIgnored var statusDidChange: (() -> Void)?
     @ObservationIgnored private var loadTask: Task<Void, Never>?
@@ -184,7 +186,9 @@ final class AppCoordinator {
         resumeAfterTimedPause = false
         pauseTask?.cancel()
         pauseTask = nil
-        panelClosed()
+        popoverVisible = false
+        expandedVisible = false
+        clearWorkspaceIfHidden()
         isRunning = false
         loadTask?.cancel()
         loadTask = nil
@@ -265,7 +269,9 @@ final class AppCoordinator {
         stopCapture()
         resumeAfterTimedPause = false
         permission = .unchecked
-        panelClosed()
+        popoverVisible = false
+        expandedVisible = false
+        clearWorkspaceIfHidden()
     }
 
     func resumeSession(_ reason: SessionBlock) {
@@ -336,13 +342,29 @@ final class AppCoordinator {
     }
 
     func panelOpened() {
-        panelVisible = true
+        popoverVisible = true
         prepareStorageIfNeeded()
         refreshHistory()
     }
 
     func panelClosed() {
-        panelVisible = false
+        popoverVisible = false
+        clearWorkspaceIfHidden()
+    }
+
+    func expandedOpened() {
+        expandedVisible = true
+        prepareStorageIfNeeded()
+        refreshHistory()
+    }
+
+    func expandedClosed() {
+        expandedVisible = false
+        clearWorkspaceIfHidden()
+    }
+
+    private func clearWorkspaceIfHidden() {
+        guard !panelVisible else { return }
         workspaceSession = UUID()
         workspaceHasUnsavedChanges = false
         workspaceEditorOpen = false

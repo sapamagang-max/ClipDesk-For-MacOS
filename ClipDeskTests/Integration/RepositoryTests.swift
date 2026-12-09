@@ -15,7 +15,7 @@ final class RepositoryTests: XCTestCase {
         let id = try await repository.saveSmallPayload(Data(fixture.utf8))
 
         let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: [.isRegularFileKey]).filter { try $0.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true }
-        XCTAssertTrue(files.contains(url))
+        XCTAssertTrue(files.contains { $0.standardizedFileURL == url.standardizedFileURL })
         XCTAssertTrue(files.contains { $0.lastPathComponent.hasSuffix("-wal") })
         for file in files {
             let bytes = try Data(contentsOf: file)
@@ -140,7 +140,7 @@ final class RepositoryTests: XCTestCase {
     }
 
     private func makeDirectory() throws -> URL {
-        let directory = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        let directory = FileManager.default.temporaryDirectory.resolvingSymlinksInPath().appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
         return directory
     }

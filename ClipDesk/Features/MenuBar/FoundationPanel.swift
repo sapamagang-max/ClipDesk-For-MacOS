@@ -7,54 +7,109 @@ struct FoundationPanel: View {
     let shortcut: GlobalShortcut
     let loginItem: LoginItem
     let directPaste: DirectPaste
-    let network: NetworkSwitcher
+    let proxy: ProxySwitcher
+    var openExpanded: (WorkspaceTab) -> Void = { _ in }
+    var openSettingsSignal: UUID = UUID()
+    var requestedSettingsSection: SettingsPanel.Section = .general
+
     @State private var settingsTab: SettingsPanel.Section = .general
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showingSettings = false
     @State private var reviewingConsent = false
-    @State private var confirmClear = false
     @State private var tab: WorkspaceTab = .history
-    @State private var captureSettings = false
+
+    private var activeTab: WorkspaceTab {
+        let available: [WorkspaceTab] = coordinator.consent == .history ? WorkspaceTab.allCases : [.saved, .tasks]
+        return available.contains(tab) ? tab : .saved
+    }
+
+    private var isShowingWorkspace: Bool {
+        !showingSettings && coordinator.security == .ready && coordinator.consent != .undecided && !reviewingConsent
+    }
+
+    private var showsFooter: Bool {
+        if showingSettings { return true }
+        if isShowingWorkspace { return activeTab == .tasks && proxy.enabled }
+        return true
+    }
 
     var body: some View {
-        PanelLayout {
-            HStack(alignment: .top, spacing: 10) {
+        PanelLayout(showsFooter: showsFooter) {
+            HStack(alignment: .center, spacing: 8) {
                 Image(systemName: "note.text")
-                    .font(.system(size: 16, weight: .semibold))
+                    .font(.system(size: 14, weight: .semibold))
                     .foregroundStyle(.primary)
-                    .frame(width: 34, height: 34)
-                    .background(.yellow.opacity(0.55), in: RoundedRectangle(cornerRadius: 9))
+                    .frame(width: 28, height: 28)
+                    .background(.yellow.opacity(0.55), in: RoundedRectangle(cornerRadius: 7))
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
+                VStack(alignment: .leading, spacing: 2) {
                     Text("ClipDesk")
-                        .font(.title3.weight(.semibold))
+                        .font(.headline.weight(.semibold))
                         .accessibilityAddTraits(.isHeader)
-                    HStack(spacing: 5) {
+                    HStack(spacing: 4) {
                         Circle()
                             .fill(coordinator.isCapturing ? Color.green : Color.secondary)
                             .frame(width: 5, height: 5)
                             .accessibilityHidden(true)
                         Text(recordingStatus)
-                            .font(.caption)
+                            .font(.caption2)
                             .foregroundStyle(.secondary)
                     }
                 }
-                Spacer(minLength: 8)
+                Spacer(minLength: 4)
                 if coordinator.security == .ready {
                     Image(systemName: "lock.shield")
-                        .font(.system(size: 12, weight: .semibold))
+                        .font(.system(size: 11, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 24, height: 24)
+                        .frame(width: 22, height: 22)
                         .background(.quaternary, in: RoundedRectangle(cornerRadius: 6))
                         .accessibilityLabel("Penyimpanan terenkripsi siap")
                         .help("Penyimpanan terenkripsi siap")
                 }
+                if isShowingWorkspace {
+                    Button("Mode Penuh", systemImage: "arrow.up.left.and.arrow.down.right") {
+                        openExpanded(activeTab)
+                    }
+                    .labelStyle(.iconOnly)
+                    .controlSize(.small)
+                    .buttonStyle(.bordered)
+                    .help("Buka jendela luas (⌘E)")
+                    .keyboardShortcut("e", modifiers: .command)
+                    .disabled(coordinator.workspaceEditorOpen)
+                }
+                Button(showingSettings ? "Kembali" : "Pengaturan",
+                       systemImage: showingSettings ? "chevron.left" : "gearshape") {
+                    withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
+                        settingsTab = .general
+                        showingSettings.toggle()
+                    }
+                }
+                .labelStyle(.iconOnly)
+                .controlSize(.small)
+                .help(showingSettings ? "Kembali (⌘,)" : "Pengaturan (⌘,)")
+                .buttonStyle(.bordered)
+                .tint(.indigo)
+                .keyboardShortcut(",", modifiers: .command)
+                .disabled(coordinator.workspaceEditorOpen)
+
+                Button("Keluar dari ClipDesk", systemImage: "power") {
+                    NSApplication.shared.terminate(nil)
+                }
+                .labelStyle(.iconOnly)
+                .controlSize(.small)
+                .buttonStyle(.bordered)
+                .help("Keluar dari ClipDesk (⌘Q)")
+                .keyboardShortcut("q", modifiers: .command)
             }
         } content: {
             if showingSettings {
-                SettingsPanel(coordinator: coordinator, shortcut: shortcut, loginItem: loginItem, directPaste: directPaste, network: network, tab: settingsTab)
-            } else if coordinator.security == .ready && coordinator.consent != .undecided && !reviewingConsent {
+                SettingsPanel(coordinator: coordinator, shortcut: shortcut, loginItem: loginItem,
+                              directPaste: directPaste, proxy: proxy, tab: settingsTab)
+                    .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .trailing)))
+            } else if isShowingWorkspace {
                 controls
+                    .transition(reduceMotion ? .identity : .opacity)
             } else {
                 ScrollView(.vertical) {
                     Group {
@@ -70,50 +125,67 @@ struct FoundationPanel: View {
                 }
             }
         } footer: {
-            if network.enabled && !showingSettings && !coordinator.workspaceEditorOpen {
-                NetworkModeControl(network: network) {
-                    settingsTab = .network
-                    showingSettings = true
+            if showingSettings {
+                HStack {
+                    Button("Kembali", systemImage: "chevron.left") {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
+                            showingSettings = false
+                        }
+                    }
+                    .controlSize(.small)
+                    .buttonStyle(.bordered)
+                    Spacer()
                 }
-            }
-            PanelActionRow {
-                Button("Keluar dari ClipDesk", systemImage: "power") {
-                    NSApplication.shared.terminate(nil)
+            } else if isShowingWorkspace && activeTab == .tasks && proxy.enabled {
+                HStack {
+                    Spacer()
+                    WorkModeCompactButton(proxy: proxy) {
+                        withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
+                            settingsTab = .proxy
+                            showingSettings = true
+                        }
+                    }
                 }
-                .labelStyle(.iconOnly)
-                .buttonStyle(.bordered)
-                .help("Keluar dari ClipDesk")
-                .keyboardShortcut("q", modifiers: .command)
-                Spacer(minLength: 0).frame(maxHeight: 0)
-                Button(showingSettings ? "Kembali" : "Pengaturan", systemImage: showingSettings ? "chevron.left" : "gearshape") {
-                    settingsTab = .general
-                    showingSettings.toggle()
+            } else if !isShowingWorkspace {
+                HStack {
+                    if reviewingConsent {
+                        Button("Kembali", systemImage: "chevron.left") {
+                            reviewingConsent = false
+                        }
+                        .controlSize(.small)
+                        .buttonStyle(.bordered)
+                    }
+                    Spacer()
+                    if proxy.enabled {
+                        WorkModeCompactButton(proxy: proxy) {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
+                                settingsTab = .proxy
+                                showingSettings = true
+                            }
+                        }
+                    }
                 }
-                .labelStyle(.iconOnly)
-                .help(showingSettings ? "Kembali" : "Pengaturan")
-                .buttonStyle(.bordered)
-                .tint(.indigo)
-                .keyboardShortcut(",", modifiers: .command)
-                .disabled(coordinator.workspaceEditorOpen)
             }
         }
         .background {
             Color(nsColor: .windowBackgroundColor)
             if !reduceTransparency {
-                LinearGradient(colors: [.indigo.opacity(0.09), .clear, .yellow.opacity(0.08)], startPoint: .topLeading, endPoint: .bottomTrailing)
+                LinearGradient(colors: [.indigo.opacity(0.09), .clear, .yellow.opacity(0.08)],
+                               startPoint: .topLeading, endPoint: .bottomTrailing)
             }
         }
         .tint(.indigo)
-        .task(id: network.enabled && network.mode == .simulation) { await network.refresh() }
         .preferredColorScheme(coordinator.appearance == .system ? nil : coordinator.appearance == .dark ? .dark : .light)
         .onChange(of: coordinator.consent) { _, consent in
             if consent != .history && tab == .history { tab = .saved }
         }
-        .onAppear { if coordinator.consent != .history && tab == .history { tab = .saved } }
-        .confirmationDialog("Hapus seluruh riwayat clipboard?", isPresented: $confirmClear, titleVisibility: .visible) {
-            Button("Hapus riwayat", role: .destructive) { coordinator.deleteHistory(id: nil) }
-            Button("Batal", role: .cancel) {}
+        .onChange(of: openSettingsSignal) { _, _ in
+            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
+                settingsTab = requestedSettingsSection
+                showingSettings = true
+            }
         }
+        .onAppear { if coordinator.consent != .history && tab == .history { tab = .saved } }
     }
 
     private var onboarding: some View {
@@ -149,44 +221,46 @@ struct FoundationPanel: View {
     }
 
     private var controls: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 8) {
             let availableTabs: [WorkspaceTab] = coordinator.consent == .history ? WorkspaceTab.allCases : [.saved, .tasks]
-            let activeTab = availableTabs.contains(tab) ? tab : .saved
-            Picker("Workspace", selection: Binding(get: { activeTab }, set: { tab = $0 })) {
+            let currentTab = activeTab
+            Picker("Workspace", selection: Binding(get: { currentTab }, set: { newValue in
+                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.16)) {
+                    tab = newValue
+                }
+            })) {
                 ForEach(availableTabs) { Text($0.rawValue).tag($0) }
             }
             .pickerStyle(.segmented)
+            .controlSize(.small)
             .labelsHidden()
             .disabled(coordinator.workspaceEditorOpen)
-            if coordinator.consent == .history {
-                if tab == .history {
-                    DisclosureGroup(coordinator.monitoringReadiness == .ready && !coordinator.isCapturing
-                                    ? "Mulai perekaman" : "Kontrol perekaman", isExpanded: $captureSettings) {
-                        ScrollView {
-                            captureActions
-                                .frame(maxWidth: .infinity, alignment: .leading)
-                                .padding(.top, 6)
-                        }
-                        .frame(maxHeight: 110)
-                        .disabled(coordinator.workspaceEditorOpen)
-                    }
-                    if let notice = coordinator.historyNotice {
-                        Text(historyMessage(notice)).font(.caption).foregroundStyle(.secondary)
-                    }
-                }
-            } else if activeTab == .saved {
-                Button("Tinjau persetujuan riwayat", systemImage: "hand.raised") { reviewingConsent = true }
-                    .disabled(coordinator.workspaceEditorOpen)
+
+            if currentTab == .history, let notice = coordinator.historyNotice {
+                Text(historyMessage(notice))
+                    .font(.caption2)
+                    .foregroundStyle(.secondary)
             }
 
             if coordinator.workspaceRepository != nil {
-                if activeTab == .tasks {
+                if currentTab == .tasks {
                     TasksPanel(coordinator: coordinator)
                         .id(coordinator.workspaceSession)
                 } else {
-                    WorkspacePanel(coordinator: coordinator, tab: activeTab, directPaste: directPaste) {
-                        confirmClear = true
-                    }
+                    WorkspacePanel(
+                        coordinator: coordinator,
+                        tab: currentTab,
+                        directPaste: directPaste,
+                        proxy: proxy,
+                        isExpanded: false,
+                        reviewConsent: { reviewingConsent = true },
+                        openProxySettings: {
+                            withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.86)) {
+                                settingsTab = .proxy
+                                showingSettings = true
+                            }
+                        }
+                    )
                     .id(coordinator.workspaceSession)
                 }
             }
@@ -206,48 +280,6 @@ struct FoundationPanel: View {
         case .ready: "Perekaman belum dimulai"
         case .stopped: "Perekaman berhenti"
         }
-    }
-
-    private var captureActions: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            if coordinator.isCapturing {
-                Button("Jeda riwayat", systemImage: "pause") { coordinator.setPaused(true) }
-                    .buttonStyle(.bordered)
-                    .tint(.orange)
-            } else if coordinator.isPaused {
-                Button(coordinator.automaticCapture ? "Lanjutkan perekaman" : "Siapkan kembali riwayat", systemImage: "play") { coordinator.setPaused(false) }
-                    .buttonStyle(.borderedProminent)
-            } else if coordinator.monitoringReadiness == .ready {
-                Toggle("Simpan gambar", isOn: Binding(get: { coordinator.savesImages },
-                                                        set: coordinator.setSavesImages))
-            }
-            Toggle("Izinkan sumber yang tidak dikenal dan rekam otomatis",
-                   isOn: Binding(get: { coordinator.automaticCapture }, set: coordinator.setAutomaticCapture))
-            Text("ClipDesk tidak dapat memastikan aplikasi asal. Jika diaktifkan, perekaman dilanjutkan saat ClipDesk dibuka atau Mac aktif kembali, sesuai izin macOS.")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            ViewThatFits(in: .horizontal) {
-                HStack { permissionButton; revokeButton }
-                VStack(alignment: .leading) { permissionButton; revokeButton }
-            }
-        }
-    }
-
-    private var permissionButton: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Button("Periksa izin clipboard", systemImage: "checkmark.shield") { coordinator.checkPermission() }
-            if coordinator.permission == .requiresUserAction && coordinator.security == .ready {
-                Button("Minta izin macOS") { coordinator.requestClipboardPermission() }
-            }
-        }
-    }
-
-    private var revokeButton: some View {
-        Button("Cabut persetujuan", systemImage: "hand.raised") {
-            coordinator.choose(.collectionsOnly)
-        }
-        .buttonStyle(.borderless)
     }
 
     private func historyMessage(_ notice: AppCoordinator.HistoryNotice) -> LocalizedStringKey {
@@ -318,20 +350,11 @@ struct FoundationPanel: View {
             .fixedSize(horizontal: false, vertical: true)
         }
     }
-
-    private var permissionMessage: LocalizedStringKey {
-        switch coordinator.permission {
-        case .unchecked: "Izin clipboard macOS belum diperiksa."
-        case .requiresUserAction: "Izin clipboard belum dikonfirmasi."
-        case .allowed: "macOS mengizinkan akses clipboard."
-        case .denied: "macOS menolak akses clipboard. Periksa kembali setelah mengubah izin di Pengaturan Sistem."
-        }
-    }
 }
-
 
 // Use the viewport AppKit gives the host, independent of the ideal size of any page.
 struct PanelLayout<Header: View, Content: View, Footer: View>: View {
+    var showsFooter = true
     @ViewBuilder var header: () -> Header
     @ViewBuilder var content: () -> Content
     @ViewBuilder var footer: () -> Footer
@@ -340,15 +363,17 @@ struct PanelLayout<Header: View, Content: View, Footer: View>: View {
         GeometryReader { viewport in
             let inset = min(16, viewport.size.width / 12, viewport.size.height / 12)
             let width = max(0, viewport.size.width - inset * 2)
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 10) {
                 header()
                 Divider()
                 content()
                     .frame(width: width)
                     .frame(maxHeight: .infinity, alignment: .topLeading)
                     .layoutPriority(-1)
-                Divider()
-                footer()
+                if showsFooter {
+                    Divider()
+                    footer()
+                }
             }
             .frame(width: width, alignment: .leading)
             .padding(inset)

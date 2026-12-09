@@ -76,6 +76,14 @@ Keputusan teknologi, nama, kuota dan shortcut merupakan rekomendasi PRD, belum p
 - Tidak mengganggu aplikasi lain, baterai, atau kinerja MacBook Air M2 secara signifikan.
 - Semua fitur P0 harus memenuhi pengujian penerimaan sebelum menggunakan data nyata.
 
+#### Proxy Switcher macOS
+
+Modul opsional ini menggantikan ruang lingkup Network Switcher. ClipDesk tetap memakai panel menu bar, Settings, dan target yang sama. Panel menampilkan status konfigurasi HTTP dan HTTPS pada layanan jaringan primer untuk Network Location saat ini. Jika layanan primer ambigu, statusnya belum diketahui. Pembacaan memakai API SystemConfiguration lokal dan dilakukan saat panel dibuka atau pengguna memeriksa ulang.
+
+Setelah jalur tulis yang terotorisasi lolos pengujian, satu sakelar mengubah kedua flag pada layanan uji yang diizinkan. ON mengaktifkan HTTP dan HTTPS. OFF menonaktifkan keduanya. Status hanya berasal dari pembacaan ulang sistem. Gunakan status aktif, nonaktif, campuran, sedang diproses/menerapkan, tidak diketahui, memerlukan izin, pemulihan, dan gagal. Sebelum jalur tulis tersedia, panel hanya menampilkan status dan Settings menyediakan akses ke Pengaturan Sistem.
+
+Perubahan hanya boleh menyentuh dua flag proxy (`HTTPEnable` dan `HTTPSEnable`) dan tidak mengaktifkan proxy apabila server/port HTTP atau HTTPS belum lengkap. Pertahankan hostname, port, autentikasi, daftar pengecualian, PAC, DNS, dan TCP/IP. Perpindahan Wi-Fi (`SAT_WIFI`), pengaturan 802.1X, Apple Shortcuts, serta backend simulasi produksi keluar dari cakupan tahap ini. Atas persetujuan pemilik untuk build pribadi lokal, App Sandbox dilepas agar `SCPreferencesCreateWithAuthorization` dapat berjalan dengan Hardened Runtime serta Data Protection Keychain tetap aktif (lihat [ADR 0009](docs/adr/0009-proxy-switcher-authorization.md)). Kriteria selesai mencakup verifikasi baca ulang sistem dan System Settings sesudah ON/OFF, penolakan otorisasi, kegagalan parsial, perubahan manual, rollback bersyarat, serta regresi clipboard. Lihat [catatan implementasi](docs/PROXY_SWITCHER_IMPLEMENTATION.md).
+
 ### 2.3 Prioritas
 
 P0 = wajib untuk V1; P1 = setelah V1 stabil; P2 = eksplorasi, tidak diimplementasikan tanpa persetujuan.

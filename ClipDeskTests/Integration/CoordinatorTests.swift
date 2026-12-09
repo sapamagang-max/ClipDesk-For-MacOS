@@ -165,6 +165,42 @@ final class CoordinatorTests: XCTestCase {
     }
 
     @MainActor
+    func testExpandedWindowMaintainsRepositoryWhenPopoverClosesAndDeletesSingleItem() async throws {
+        let suite = "clipdesk.test.expanded." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        let keychain = MemoryKeychain()
+        let coordinator = makeCoordinator(defaults, keychain: keychain)
+        coordinator.start()
+        coordinator.choose(.history)
+        await coordinator.prepareStorageIfNeeded()?.value
+        coordinator.panelOpened()
+        let repo = try XCTUnwrap(coordinator.workspaceRepository)
+
+        try await repo.capture(ClipboardPayload(items: [[.init(type: "public.utf8-plain-text", data: Data("Pertama".utf8))]]),
+                               at: Date(timeIntervalSince1970: 10), sensitiveHeuristics: false)
+        try await repo.capture(ClipboardPayload(items: [[.init(type: "public.utf8-plain-text", data: Data("Kedua".utf8))]]),
+                               at: Date(timeIntervalSince1970: 20), sensitiveHeuristics: false)
+        let before = try await repo.recentHistory()
+        XCTAssertEqual(before.count, 2)
+
+        coordinator.expandedOpened()
+        coordinator.panelClosed()
+        XCTAssertNotNil(coordinator.workspaceRepository)
+
+        let firstID = try XCTUnwrap(before.first?.id)
+        coordinator.deleteHistory(id: firstID)
+        try await Task.sleep(for: .milliseconds(80))
+        let after = try await repo.recentHistory()
+        XCTAssertEqual(after.count, 1)
+        XCTAssertNotEqual(after.first?.id, firstID)
+
+        coordinator.expandedClosed()
+        XCTAssertNil(coordinator.workspaceRepository)
+    }
+
+    @MainActor
     private func makeCoordinator(_ defaults: UserDefaults, keychain: MemoryKeychain) -> AppCoordinator {
         AppCoordinator(
             defaults: defaults,

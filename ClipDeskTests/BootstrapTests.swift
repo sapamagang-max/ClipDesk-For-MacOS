@@ -84,8 +84,8 @@ final class BootstrapTests: XCTestCase {
         let login = LoginItem(backend: SystemLoginItem())
         let paste = DirectPaste(defaults: defaults, backend: DeniedPasteBackend())
 
-        let network = NetworkSwitcher(defaults: defaults)
-        network.setEnabled(true)
+        let proxy = ProxySwitcher(defaults: defaults, read: { .unknown })
+        proxy.setEnabled(true)
 
         for size in [CGSize(width: 390, height: 510), CGSize(width: 336, height: 368)] {
             for section in SettingsPanel.Section.allCases {
@@ -102,7 +102,7 @@ final class BootstrapTests: XCTestCase {
                     }
                 } content: {
                     SettingsPanel(coordinator: coordinator, shortcut: shortcut, loginItem: login,
-                                  directPaste: paste, network: network, tab: section)
+                                  directPaste: paste, proxy: proxy, tab: section)
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
                             measure("settings", $0)
                         }
@@ -140,22 +140,16 @@ final class BootstrapTests: XCTestCase {
     }
 
     @MainActor
-    func testNetworkFooterFitsSmallPopoverInLightAndDark() async throws {
+    func testProxyFooterFitsSmallPopoverInLightAndDark() async throws {
         let suite = "clipdesk.test.network-layout." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
         defer { defaults.removePersistentDomain(forName: suite) }
-        let network = NetworkSwitcher(defaults: defaults)
-        network.setEnabled(true)
         let size = CGSize(width: 336, height: 368)
 
-        for scenario in 0..<3 {
-            network.setMode(scenario == 0 ? .assisted : .simulation)
-            if scenario == 2 {
-                try network.save(NetworkProfiles(work: .init(ssid: "Fixture Work"),
-                                                 general: .init(ssid: "Fixture General")))
-                await network.initializeSimulation()
-                XCTAssertEqual(network.verifiedMode, .general)
-            }
+        for status in [ProxyStatus.unknown, .enabled, .disabled, .mixed, .applying, .permissionRequired, .recoveryRequired, .error] {
+            let proxy = ProxySwitcher(defaults: defaults, read: { status })
+            proxy.setEnabled(true)
+            await proxy.refresh()
             for scheme in [ColorScheme.light, .dark] {
                 let measured = expectation(description: "Network footer bounds")
                 var frames: [String: CGRect] = [:]
@@ -171,7 +165,7 @@ final class BootstrapTests: XCTestCase {
                         record("clipboard", $0)
                     }
                 } footer: {
-                    NetworkModeControl(network: network, showSettings: {})
+                    ProxyStatusRow(proxy: proxy, showSettings: {})
                         .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: {
                             record("network", $0)
                         }

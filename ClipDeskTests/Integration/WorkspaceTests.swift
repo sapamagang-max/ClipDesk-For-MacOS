@@ -325,6 +325,32 @@ final class WorkspaceTests: XCTestCase {
         XCTAssertTrue(remaining.isEmpty)
     }
 
+    func testGridNavigationAdaptsToColumnCountAcrossAllDirections() {
+        // Popover width ~354pt with minWidth 126, spacing 7 -> 2 columns.
+        XCTAssertEqual(WorkspaceGridNavigation.columnCount(availableWidth: 354, minimumCardWidth: 126, spacing: 7), 2)
+        // Expanded window width ~520pt with minWidth 156, spacing 10 -> 3 columns.
+        XCTAssertEqual(WorkspaceGridNavigation.columnCount(availableWidth: 520, minimumCardWidth: 156, spacing: 10), 3)
+        // Narrow fallback -> 1 column.
+        XCTAssertEqual(WorkspaceGridNavigation.columnCount(availableWidth: 100, minimumCardWidth: 126, spacing: 7), 1)
+
+        // 7 items in 2 columns: [0,1], [2,3], [4,5], [6]
+        XCTAssertEqual(WorkspaceGridNavigation.nextIndex(current: nil, direction: .down, count: 7, columns: 2), 0)
+        XCTAssertEqual(WorkspaceGridNavigation.nextIndex(current: 0, direction: .right, count: 7, columns: 2), 1)
+        XCTAssertEqual(WorkspaceGridNavigation.nextIndex(current: 1, direction: .right, count: 7, columns: 2), 2)
+        XCTAssertEqual(WorkspaceGridNavigation.nextIndex(current: 2, direction: .left, count: 7, columns: 2), 1)
+        XCTAssertEqual(WorkspaceGridNavigation.nextIndex(current: 1, direction: .down, count: 7, columns: 2), 3)
+        XCTAssertEqual(WorkspaceGridNavigation.nextIndex(current: 5, direction: .down, count: 7, columns: 2), 6)
+        XCTAssertEqual(WorkspaceGridNavigation.nextIndex(current: 6, direction: .up, count: 7, columns: 2), 4)
+        XCTAssertEqual(WorkspaceGridNavigation.nextIndex(current: 1, direction: .up, count: 7, columns: 2), 1)
+
+        // 7 items in 3 columns: [0,1,2], [3,4,5], [6]
+        XCTAssertEqual(WorkspaceGridNavigation.nextIndex(current: 1, direction: .down, count: 7, columns: 3), 4)
+        XCTAssertEqual(WorkspaceGridNavigation.nextIndex(current: 4, direction: .right, count: 7, columns: 3), 5)
+        XCTAssertEqual(WorkspaceGridNavigation.nextIndex(current: 5, direction: .down, count: 7, columns: 3), 6)
+        XCTAssertEqual(WorkspaceGridNavigation.nextIndex(current: 6, direction: .up, count: 7, columns: 3), 3)
+        XCTAssertNil(WorkspaceGridNavigation.nextIndex(current: 0, direction: .down, count: 0, columns: 3))
+    }
+
     private func text(_ string: String) -> ClipboardPayload {
         ClipboardPayload(items: [[.init(type: "public.utf8-plain-text", data: Data(string.utf8))]])
     }

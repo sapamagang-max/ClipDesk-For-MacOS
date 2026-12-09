@@ -18,6 +18,11 @@
 		CD0000000000000000000091 /* Integration/WorkspaceTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD0000000000000000000090 /* Integration/WorkspaceTests.swift */; };
 		CD000000000000000000009D /* Integration/SystemIntegrationTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD000000000000000000009C /* Integration/SystemIntegrationTests.swift */; };
 		CD00000000000000000000A1 /* Integration/DirectPasteTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD00000000000000000000A0 /* Integration/DirectPasteTests.swift */; };
+		CD00000000000000000000B0 /* ProxyHelperProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD00000000000000000000B5 /* ProxyHelperProtocol.swift */; };
+		CD00000000000000000000B1 /* ProxyHelperProtocol.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD00000000000000000000B5 /* ProxyHelperProtocol.swift */; };
+		CD00000000000000000000B2 /* ProxyHelperMain.swift in Sources */ = {isa = PBXBuildFile; fileRef = CD00000000000000000000B6 /* ProxyHelperMain.swift */; };
+		CD00000000000000000000B3 /* ClipDeskProxyHelper in Copy Helper Executable */ = {isa = PBXBuildFile; fileRef = CD00000000000000000000B8 /* ClipDeskProxyHelper */; settings = {ATTRIBUTES = (CodeSignOnCopy, ); }; };
+		CD00000000000000000000B4 /* com.syaifullohrohmat.clipdesk.proxyhelper.plist in Copy LaunchDaemons */ = {isa = PBXBuildFile; fileRef = CD00000000000000000000B7 /* com.syaifullohrohmat.clipdesk.proxyhelper.plist */; };
 /* End PBXBuildFile section */
 
 /* Begin PBXContainerItemProxy section */
@@ -28,7 +33,39 @@
 			remoteGlobalIDString = CD0000000000000000000011;
 			remoteInfo = ClipDesk;
 		};
+		CD00000000000000000000B9 /* PBXContainerItemProxy */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = CD0000000000000000000010 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = CD00000000000000000000BC;
+			remoteInfo = ClipDeskProxyHelper;
+		};
 /* End PBXContainerItemProxy section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		CD00000000000000000000BD /* Copy Helper Executable */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents/MacOS;
+			dstSubfolderSpec = 1;
+			files = (
+				CD00000000000000000000B3 /* ClipDeskProxyHelper in Copy Helper Executable */,
+			);
+			name = "Copy Helper Executable";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		CD00000000000000000000BE /* Copy LaunchDaemons */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = Contents/Library/LaunchDaemons;
+			dstSubfolderSpec = 1;
+			files = (
+				CD00000000000000000000B4 /* com.syaifullohrohmat.clipdesk.proxyhelper.plist in Copy LaunchDaemons */,
+			);
+			name = "Copy LaunchDaemons";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
 
 /* Begin PBXFileReference section */
 		CD0000000000000000000004 /* BootstrapTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BootstrapTests.swift; sourceTree = "<group>"; };
@@ -44,6 +81,10 @@
 		CD0000000000000000000090 /* Integration/WorkspaceTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Integration/WorkspaceTests.swift; sourceTree = "<group>"; };
 		CD000000000000000000009C /* Integration/SystemIntegrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Integration/SystemIntegrationTests.swift; sourceTree = "<group>"; };
 		CD00000000000000000000A0 /* Integration/DirectPasteTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Integration/DirectPasteTests.swift; sourceTree = "<group>"; };
+		CD00000000000000000000B5 /* ProxyHelperProtocol.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProxyHelperProtocol.swift; sourceTree = "<group>"; };
+		CD00000000000000000000B6 /* ProxyHelperMain.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ProxyHelperMain.swift; sourceTree = "<group>"; };
+		CD00000000000000000000B7 /* com.syaifullohrohmat.clipdesk.proxyhelper.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = com.syaifullohrohmat.clipdesk.proxyhelper.plist; sourceTree = "<group>"; };
+		CD00000000000000000000B8 /* ClipDeskProxyHelper */ = {isa = PBXFileReference; explicitFileType = "compiled.mach-o.executable"; includeInIndex = 0; path = ClipDeskProxyHelper; sourceTree = BUILT_PRODUCTS_DIR; };
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
@@ -59,6 +100,7 @@
 			isa = PBXGroup;
 			children = (
 				CD000000000000000000000A /* ClipDesk */,
+				CD00000000000000000000BA /* ClipDeskProxyHelper */,
 				CD000000000000000000000B /* ClipDeskTests */,
 				CD000000000000000000000C /* Products */,
 			);
@@ -87,8 +129,19 @@
 			children = (
 				CD0000000000000000000005 /* ClipDesk.app */,
 				CD0000000000000000000006 /* ClipDeskTests.xctest */,
+				CD00000000000000000000B8 /* ClipDeskProxyHelper */,
 			);
 			name = Products;
+			sourceTree = "<group>";
+		};
+		CD00000000000000000000BA /* ClipDeskProxyHelper */ = {
+			isa = PBXGroup;
+			children = (
+				CD00000000000000000000B5 /* ProxyHelperProtocol.swift */,
+				CD00000000000000000000B6 /* ProxyHelperMain.swift */,
+				CD00000000000000000000B7 /* com.syaifullohrohmat.clipdesk.proxyhelper.plist */,
+			);
+			path = ClipDeskProxyHelper;
 			sourceTree = "<group>";
 		};
 /* End PBXGroup section */
@@ -100,10 +153,13 @@
 			buildPhases = (
 				CD0000000000000000000013 /* Sources */,
 				CD0000000000000000000016 /* Resources */,
+				CD00000000000000000000BD /* Copy Helper Executable */,
+				CD00000000000000000000BE /* Copy LaunchDaemons */,
 			);
 			buildRules = (
 			);
 			dependencies = (
+				CD00000000000000000000BB /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				CD000000000000000000000A /* ClipDesk */,
@@ -129,6 +185,21 @@
 			productName = ClipDeskTests;
 			productReference = CD0000000000000000000006 /* ClipDeskTests.xctest */;
 			productType = "com.apple.product-type.bundle.unit-test";
+		};
+		CD00000000000000000000BC /* ClipDeskProxyHelper */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = CD00000000000000000000C2 /* Build configuration list for PBXNativeTarget "ClipDeskProxyHelper" */;
+			buildPhases = (
+				CD00000000000000000000BF /* Sources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			name = ClipDeskProxyHelper;
+			productName = ClipDeskProxyHelper;
+			productReference = CD00000000000000000000B8 /* ClipDeskProxyHelper */;
+			productType = "com.apple.product-type.tool";
 		};
 /* End PBXNativeTarget section */
 
@@ -160,6 +231,7 @@
 			targets = (
 				CD0000000000000000000011 /* ClipDesk */,
 				CD0000000000000000000012 /* ClipDeskTests */,
+				CD00000000000000000000BC /* ClipDeskProxyHelper */,
 			);
 		};
 /* End PBXProject section */
@@ -186,6 +258,7 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				CD00000000000000000000B0 /* ProxyHelperProtocol.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -207,6 +280,15 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
+		CD00000000000000000000BF /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				CD00000000000000000000B1 /* ProxyHelperProtocol.swift in Sources */,
+				CD00000000000000000000B2 /* ProxyHelperMain.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
 /* End PBXSourcesBuildPhase section */
 
 /* Begin PBXTargetDependency section */
@@ -214,6 +296,11 @@
 			isa = PBXTargetDependency;
 			target = CD0000000000000000000011 /* ClipDesk */;
 			targetProxy = CD0000000000000000000007 /* PBXContainerItemProxy */;
+		};
+		CD00000000000000000000BB /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			target = CD00000000000000000000BC /* ClipDeskProxyHelper */;
+			targetProxy = CD00000000000000000000B9 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 
@@ -326,6 +413,8 @@
 				DEVELOPMENT_TEAM = K24Y8VJ2X8;
 				ENABLE_HARDENED_RUNTIME = YES;
 				INFOPLIST_KEY_LSUIElement = YES;
+				INFOPLIST_KEY_NSLocationUsageDescription = "ClipDesk menggunakan izin lokasi hanya untuk membaca nama Wi-Fi aktif (mis. SAT_WIFI) dan memberi pengingat status proxy kantor.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "ClipDesk menggunakan izin lokasi hanya untuk membaca nama Wi-Fi aktif (mis. SAT_WIFI) dan memberi pengingat status proxy kantor.";
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.syaifullohrohmat.clipdesk;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -346,6 +435,8 @@
 				DEVELOPMENT_TEAM = K24Y8VJ2X8;
 				ENABLE_HARDENED_RUNTIME = YES;
 				INFOPLIST_KEY_LSUIElement = YES;
+				INFOPLIST_KEY_NSLocationUsageDescription = "ClipDesk menggunakan izin lokasi hanya untuk membaca nama Wi-Fi aktif (mis. SAT_WIFI) dan memberi pengingat status proxy kantor.";
+				INFOPLIST_KEY_NSLocationWhenInUseUsageDescription = "ClipDesk menggunakan izin lokasi hanya untuk membaca nama Wi-Fi aktif (mis. SAT_WIFI) dan memberi pengingat status proxy kantor.";
 				MARKETING_VERSION = 0.1.0;
 				PRODUCT_BUNDLE_IDENTIFIER = com.syaifullohrohmat.clipdesk;
 				PRODUCT_NAME = "$(TARGET_NAME)";
@@ -394,6 +485,40 @@
 			};
 			name = Release;
 		};
+		CD00000000000000000000C0 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = K24Y8VJ2X8;
+				ENABLE_HARDENED_RUNTIME = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.syaifullohrohmat.clipdesk.proxyhelper;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Debug;
+		};
+		CD00000000000000000000C1 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CODE_SIGN_IDENTITY = "Apple Development";
+				CODE_SIGN_STYLE = Automatic;
+				CREATE_INFOPLIST_SECTION_IN_BINARY = YES;
+				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
+				DEVELOPMENT_TEAM = K24Y8VJ2X8;
+				ENABLE_HARDENED_RUNTIME = YES;
+				MARKETING_VERSION = 0.1.0;
+				PRODUCT_BUNDLE_IDENTIFIER = com.syaifullohrohmat.clipdesk.proxyhelper;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+			};
+			name = Release;
+		};
 /* End XCBuildConfiguration section */
 
 /* Begin XCConfigurationList section */
@@ -423,6 +548,15 @@
 			);
 			defaultConfigurationIsVisible = 0;
 			defaultConfigurationName = Debug;
+		};
+		CD00000000000000000000C2 /* Build configuration list for PBXNativeTarget "ClipDeskProxyHelper" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				CD00000000000000000000C0 /* Debug */,
+				CD00000000000000000000C1 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
 		};
 /* End XCConfigurationList section */
 	};

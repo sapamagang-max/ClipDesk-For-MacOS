@@ -559,3 +559,70 @@ NetworkViews dan NetworkSwitcher kini menerima pasangan nama pintasan lokal, mem
 ## 2026-12-08 · Sakelar Mode Kerja
 
 Panel Assisted memakai satu sakelar permintaan ON/OFF. Pintasan tunggal tersedia di Settings. Build pertama gagal karena teks terselip di AppDelegate, dikoreksi. Ulang `xcodebuild -scheme ClipDesk -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO test` lulus 68 tes termasuk arah sakelar dengan URL tiruan. Pembukaan URL tidak memverifikasi keberadaan pintasan. Otomasi nyata dan pengujian dua profil masih menunggu izin dan konfigurasi.
+
+## 2026-12-08 · Audit Network Switcher
+
+Laporan di [NETWORK_SWITCHER_DEBUG_REPORT.md](NETWORK_SWITCHER_DEBUG_REPORT.md) memetakan jalur Debug dan Release, izin, UI, backup dan rollback. Ditambahkan Unified Logging terfilter dan tiga tes fixture. Baseline XCTest lulus 68 tes. Pengulangan lulus 71 setelah koreksi assertion penghitungan write pada fixture. Build Release dan `codesign --verify --strict` lulus dengan akses trust store host. Perintah dan artefak dicatat di laporan. Simulasi dan hasil handoff diverifikasi. Perpindahan Wi-Fi/proxy aktual belum diuji.
+
+## 2026-12-08 · Refaktor Proxy Switcher
+
+Runtime Network Switcher diganti dengan pembacaan proxy HTTP/HTTPS native di layanan primer. Panel dan Settings memakai status dari SystemConfiguration. Backend tulis menunggu evaluasi otorisasi serta persetujuan atas capability dan profil uji. Regresi lulus 67 tes, termasuk pembacaan dari host aplikasi bertanda tangan. Build Release universal dan verifikasi tanda tangan lulus. Perintah, hasil, batas, dan rancangan otorisasi dicatat di [PROXY_SWITCHER_IMPLEMENTATION.md](PROXY_SWITCHER_IMPLEMENTATION.md).
+
+## 2026-12-08 · Pemeriksaan tombol Proxy Switcher dan target Xcode
+
+Sakelar baca-saja di footer diganti dengan tombol Atur… menuju Settings Proxy Switcher. Status HTTP/HTTPS tetap berasal dari SystemConfiguration. Build baru mengompilasi ProxySwitcher.swift dan ProxyViews.swift melalui grup sinkron target ClipDesk. `xcodebuild -project ClipDesk.xcodeproj -scheme ClipDesk -derivedDataPath .build/ProxySwitcherCheck/UpdatedDerivedData -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO -resultBundlePath .build/ProxySwitcherCheck/Updated.xcresult test` lulus 67 XCTest. Penulisan otomatis tetap menunggu backend terotorisasi.
+
+## 2026-12-08 · Perombakan UI ringkas, tombol kopi Mode Kerja, & Mode Penuh · PARTIAL
+
+Tampilan popover dan ruang kerja dirapikan agar daftar riwayat dan koleksi mendapat ruang vertikal lebih lega:
+
+- **Kontrol rekaman & pencarian satu baris** (`ClipDesk/Features/Workspace/WorkspacePanel.swift`): kontrol perekaman dipindah ke tombol ikon ringkas (`RecordingControlButton`) dengan popover kontrol, bersebelahan kiri-kanan dengan ikon pencarian yang membesar halus ke kiri saat diaktifkan (`⌘F` / klik, menutup via `Esc` atau `×`).
+- **Bar aksi bawah satu baris & hapus 1 item** (`WorkspacePanel.swift`, `ProxyViews.swift`, `SettingsPanel.swift`): tombol **Salin**, **Hapus 1 item** (ikon sampah hanya menghapus 1 item terpilih, sedangkan *Hapus semua riwayat* tetap aman di **Pengaturan → Penyimpanan**), **Lihat lagi** (ikon), dan tombol **Mode Kerja** bergaya ikon kopi (`cup.and.saucer` / `cup.and.saucer.fill` dengan efek pantulan SF Symbol dan pendar hijau/jingga sesuai `accessibilityReduceMotion`) digabung dalam satu baris ringkas.
+- **Mode Penuh (`ExpandedWorkspaceWindow.swift`, `AppDelegate.swift`, `AppCoordinator.swift`)**: tombol di header membuka jendela mengambang yang lebih luas (grid multi-kolom + panel pratinjau langsung di kanan) dengan animasi masuk/keluar skala dan opasitas ala macOS yang menghormati Reduce Motion. `AppCoordinator` mempertahankan `workspaceRepository` ketika popover menutup dan jendela Mode Penuh aktif.
+- **Verifikasi aktual:**
+  - `xcodebuild -project ClipDesk.xcodeproj -scheme ClipDesk -derivedDataPath .build/ProxyWriteDerivedData -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO -resultBundlePath .build/CompactExpandedUI3.xcresult test`: **77 lulus, 0 gagal, 0 dilewati** (termasuk `CoordinatorTests.testExpandedWindowMaintainsRepositoryWhenPopoverClosesAndDeletesSingleItem`, layout popover, dan kedua tes Keychain nyata).
+  - Build Release dan verifikasi tanda tangan diperiksa terpisah; tampilan visual, animasi Mode Penuh, dan interaksi klik langsung menunggu uji pemilik.
+
+## 2026-12-08 · Helper XPC tanpa sidik jari berulang & deteksi SAT_WIFI · PARTIAL
+
+Penambahan penyempurnaan Mode Kerja agar pergantian proxy dapat berjalan 1-klik tanpa sidik jari berulang melalui helper latar belakang `SMAppService.daemon` (dengan fallback otomatis ke Touch ID), deteksi Wi-Fi kantor (`SAT_WIFI`) opt-in, editor server/port opsional, ringkasan pengecualian (`ExceptionsList`), serta tooltip status di menu bar.
+
+- `ClipDeskProxyHelper/` & `ClipDesk.xcodeproj`: menambah target executable `ClipDeskProxyHelper` (`ProxyHelperProtocol.swift`, `ProxyHelperMain.swift`, `com.syaifullohrohmat.clipdesk.proxyhelper.plist`) yang dibundel di `Contents/MacOS/` dan `Contents/Library/LaunchDaemons/`, memvalidasi signature XPC klien (`com.syaifullohrohmat.clipdesk`, `K24Y8VJ2X8`), serta menulis kunci `NSLocationUsageDescription` & `NSLocationWhenInUseUsageDescription`.
+- `ClipDesk/Features/ProxySwitcher/WiFiContext.swift`: menambah pembacaan status Lokasi (`CLLocationManager`) dan SSID (`CWWiFiClient`) opt-in, pemantauan perubahan Wi-Fi/path ringan (`NWPathMonitor` + `CWEventDelegate`) saat modul aktif, serta evaluator mismatch `SAT_WIFI`.
+- `ClipDesk/Features/ProxySwitcher/ProxySwitcher.swift`, `ProxyViews.swift`, & `AppDelegate.swift`: menambah `SystemProxyHelperManager` (XPC helper + fallback otomatis `SCPreferencesCreateWithAuthorization`), `updateEndpoints`, `exceptionsCount`, kontrol aktivasi helper & deteksi `SAT_WIFI` di Settings, serta tooltip menu bar.
+- **Verifikasi aktual:**
+  - `xcodebuild -project ClipDesk.xcodeproj -scheme ClipDesk -derivedDataPath .build/ProxyWriteDerivedData -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO -resultBundlePath .build/ProxyHelperWiFi3.xcresult test`: **76 lulus, 0 gagal, 0 dilewati** (`.build/ProxyHelperWiFi3.xcresult`), termasuk kedua tes Data Protection Keychain nyata, layout `336×368`, evaluasi `SAT_WIFI`, registrasi helper mock, dan editor endpoint.
+  - `xcodebuild -project ClipDesk.xcodeproj -scheme ClipDesk -configuration Release -derivedDataPath .build/ProxyWriteDerivedData -destination 'platform=macOS,arch=arm64' build` lulus (`BUILD SUCCEEDED`), `codesign --verify --strict --deep --verbose=2` lulus untuk app & `ClipDeskProxyHelper`.
+- **Belum terverifikasi:** Persetujuan 1x `ClipDeskProxyHelper` di Pengaturan Sistem (termasuk saat dipasang di `/Applications/ClipDesk.app`) untuk memastikan eksekusi root helper tanpa Touch ID dengan Personal Team `K24Y8VJ2X8`, izin Lokasi nyata, dan verifikasi `SAT_WIFI` di kantor.
+
+## 2026-12-08 · Jalur tulis berotorisasi Proxy Switcher (build pribadi) · PARTIAL
+
+Atas persetujuan pemilik untuk build pribadi lokal, implementasi Proxy Switcher menambahkan sakelar **Mode Kerja** ON/OFF untuk mengaktifkan/menonaktifkan flag `HTTPEnable` & `HTTPSEnable` via `AuthorizationCreate` + `SCPreferencesCreateWithAuthorization`. Spike sebelumnya membuktikan Apple tidak mendukung daemon unsandboxed dari main app sandboxed, sedangkan Data Protection Keychain (`kSecUseDataProtectionKeychain`) berjalan normal dengan profil provisioning `K24Y8VJ2X8` tanpa `com.apple.security.app-sandbox`. [ADR 0009](adr/0009-proxy-switcher-authorization.md) dan [PROXY_SWITCHER_IMPLEMENTATION.md](PROXY_SWITCHER_IMPLEMENTATION.md).
+
+- `ClipDesk/Features/ProxySwitcher/ProxySwitcher.swift` & `ProxyViews.swift`: menambah `ProxyEndpoint`, `ProxySnapshot`, `ProxyConfigurationPatch`, `SystemProxyBackend` (pre-check kelengkapan host/port saat ON, kunci `SCPreferences`, ubah 2 flag sambil menjaga kunci lain, verifikasi ulang, rollback bersyarat), penanganan `invalidate(reason: .panelClosed)` agar dialog Touch ID tidak membatalkan write yang berjalan, serta UI sakelar Mode Kerja dan ringkasan endpoint di Pengaturan.
+- `ClipDesk/Core/Persistence/LegacySandboxMigration.swift` & `AppDelegate.swift`: menambah migrasi satu kali non-destruktif untuk store terenkripsi dan preferensi dari kontainer sandbox lama ke `~/Library/Application Support/ClipDesk/Store` agar data lama tetap utuh.
+- `ClipDeskTests/Integration/SystemIntegrationTests.swift`, `BootstrapTests.swift`, & `RepositoryTests.swift`: menambah 6 tes (patch, endpoint validation, rollback guard, mock lifecycle/auth-cancel/conflict/rollback/recovery/SecurityAgent focus loss, serta migrasi kontainer); memperbaiki pembandingan `standardizedFileURL` di `RepositoryTests` dan memperluas tes layout footer `336×368` untuk seluruh status baru.
+- **Verifikasi aktual:**
+  - `xcodebuild -project ClipDesk.xcodeproj -scheme ClipDesk -derivedDataPath .build/ProxyWriteDerivedData -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO -resultBundlePath .build/ProxyWriteFinal2.xcresult test`: **71 lulus, 2 gagal** (`BootstrapTests.testDataProtectionKeychainRoundTrip` dan `SystemIntegrationTests.testRealKeychainDeletionUsesOnlyItsFixtureAccount` gagal dengan `errSecInteractionNotAllowed = -25308` karena layar Mac terkunci `shield(2001)` selama eksekusi; pada run sebelumnya `.build/ProxyWriteVerify4.xcresult` dengan entitlement identik saat layar terbuka, kedua tes Keychain tersebut lulus 72/73 dan hanya `RepositoryTests.testEncryptionAtRestAndReopen` yang gagal sebelum perbaikan `standardizedFileURL`).
+  - `xcodebuild -project ClipDesk.xcodeproj -scheme ClipDesk -configuration Release -derivedDataPath .build/ProxyWriteDerivedData -destination 'platform=macOS,arch=arm64' build` lulus (`BUILD SUCCEEDED`), `codesign --verify --strict` lulus, `get-task-allow=false`, dan `nm -u` memuat simbol `Authorization*` dan `SCPreferencesCreateWithAuthorization`.
+- **Belum terverifikasi / langkah berikutnya:** Buka kunci layar Mac lalu jalankan ulang suite XCTest agar 73/73 lulus penuh, tutup `ClipDesk.app` lama dan jalankan build baru untuk memverifikasi migrasi data lama + klik sakelar Mode Kerja nyata (Touch ID/kata sandi & perubahan HTTP/HTTPS di Pengaturan Sistem), serta uji konteks Wi-Fi `SAT_WIFI` saat sudah kembali ke kantor.
+
+## 2026-12-09 · Navigasi grid 2D, Pratinjau Spasi, perbaikan animasi, build Release & pemasangan · PARTIAL
+
+Penyelesaian peningkatan navigasi keyboard, pratinjau cepat, kehalusan animasi, pengemasan/pemasangan aplikasi lokal, serta sinkronisasi ke GitHub:
+
+- **Navigasi panah 2D & fokus otomatis (`ClipDesk/Features/Workspace/WorkspacePanel.swift`, `ClipDeskTests/Integration/WorkspaceTests.swift`)**:
+  - Menambah `WorkspaceGridNavigation` (`columnCount` & `nextIndex` untuk arah `.left`, `.right`, `.up`, `.down`) agar tombol panah otomatis menyesuaikan jumlah kolom aktif baik pada popover 2 kolom maupun jendela Mode Penuh multi-kolom.
+  - Fokus keyboard daftar (`listFocused`) otomatis diarahkan saat panel dibuka, tab diganti, atau pemuatan selesai, serta menonaktifkan fokus tombol kartu individual (`.focusable(false)`) agar panah tidak berpindah fokus ke tombol kartu.
+- **Pratinjau cepat dengan tombol Spasi (`WorkspacePanel.swift`)**:
+  - Menekan `Spasi` saat item terpilih membuka `quickPreviewView` penuh (baik di popover maupun di Mode Penuh), dan menekan `Spasi` atau `Esc` mengembalikan ke daftar sambil memulihkan fokus ke daftar (`Enter` tetap menyalin/tempel langsung).
+- **Perbaikan animasi & perbaikan kompilasi (`ExpandedWorkspaceWindow.swift`, `WorkspacePanel.swift`, `AppDelegate.swift`)**:
+  - Mengganti transform layer `contentView` di `ExpandedWorkspaceWindowController` dengan animasi `NSWindow` (`NSAnimationContext` `allowsImplicitAnimation = true` untuk frame + `alphaValue` dengan kurva expo-out `0.26s` saat masuk dan ease-in `0.19s` saat keluar, menjaga `restoreFrame`, dan membatalkan animasi usang via `animationGeneration`), serta transisi pergantian tab `ExpandedWorkspaceView`.
+  - Menambah animasi halus pada kartu `resultRow` (hover, seleksi, bayangan lembut, gulir `ScrollViewReader`), panel `expandedDetailPane`, dan transisi `quickPreviewView`, seluruhnya tetap menghormati `accessibilityReduceMotion` / `accessibilityDisplayShouldReduceMotion`.
+  - Membersihkan salah ketik pada `ClipDesk/App/AppDelegate.swift` baris 42.
+- **Verifikasi aktual:**
+  - `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project ClipDesk.xcodeproj -scheme ClipDesk -derivedDataPath .build/ProxyWriteDerivedData -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO -resultBundlePath .build/FinalAnimUI2.xcresult test`: **78 lulus, 0 gagal, 0 dilewati** (`.build/FinalAnimUI2.xcresult`), termasuk `testGridNavigationAdaptsToColumnCountAcrossAllDirections` dan kedua tes Data Protection Keychain nyata.
+  - `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project ClipDesk.xcodeproj -scheme ClipDesk -configuration Release -derivedDataPath .build/ProxyWriteDerivedData -destination 'platform=macOS,arch=arm64' build`: **BUILD SUCCEEDED** (universal `arm64 + x86_64`).
+  - `codesign --verify --strict --deep --verbose=2` lulus untuk `.build/ProxyWriteDerivedData/Build/Products/Release/ClipDesk.app` maupun `/Applications/ClipDesk.app` (mencakup embedded `ClipDeskProxyHelper`, `get-task-allow=false`, tim `K24Y8VJ2X8`).
+  - Bundel terpasang di `/Applications/ClipDesk.app` dan arsip distribusi lokal tersimpan di `.build/ClipDesk-0.1.0-Release.zip`.
+- **Belum terverifikasi langsung:** Uji interaksi visual langsung (kehalusan animasi jendela Mode Penuh, pratinjau Spasi, dan navigasi grid 2D pada aplikasi terpasang), persetujuan 1x `ClipDeskProxyHelper` di Pengaturan Sistem → Login Items, serta uji Wi-Fi `SAT_WIFI` di jaringan kantor.

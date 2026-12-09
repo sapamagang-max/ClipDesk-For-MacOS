@@ -1,5 +1,6 @@
 import AppKit
 import Carbon
+import SystemConfiguration
 import XCTest
 @testable import ClipDesk
 
@@ -388,264 +389,616 @@ final class SystemIntegrationTests: XCTestCase {
 }
 
 @MainActor
-final class NetworkSimulationTests: XCTestCase {
-    private func setup(_ service: any NetworkSimulationService) throws -> (NetworkSwitcher, UserDefaults, String) {
-        let name = "clipdesk.network.fixture." + UUID().uuidString
+final class ProxySwitcherTests: XCTestCase {
+    func testFlagsDistinguishEnabledDisabledMixedAndMalformed() throws {
+        func status(_ configuration: [String: Any], protocolEnabled: Bool = true) throws -> ProxyStatus {
+            ProxyStatus(flags: try XCTUnwrap(ProxyFlags(configuration: configuration, protocolEnabled: protocolEnabled)))
+        }
+        XCTAssertEqual(try status(["HTTPEnable": 1, "HTTPSEnable": 1]), .enabled)
+        XCTAssertEqual(try status(["HTTPEnable": 1]), .mixed)
+        XCTAssertEqual(try status(["HTTPSEnable": 1]), .mixed)
+        XCTAssertEqual(try status([:]), .disabled)
+        XCTAssertEqual(try status(["HTTPEnable": 1, "HTTPSEnable": 1], protocolEnabled: false), .disabled)
+        XCTAssertNil(ProxyFlags(configuration: ["HTTPEnable": 2], protocolEnabled: true))
+        XCTAssertNil(ProxyFlags(configuration: ["HTTPSEnable": "0"], protocolEnabled: true))
+    }
+
+    func testRefreshUsesCurrentSnapshotAndClearsOnExit() async throws {
+        let name = "clipdesk.test.proxy-refresh." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
-        return (NetworkSwitcher(defaults: defaults, service: service), defaults, name)
-    }
-
-    private var profiles: NetworkProfiles {
-        NetworkProfiles(work: NetworkProfileDraft(ssid: "Fixture Work",
-                                                  http: .init(enabled: true, host: "proxy.example", port: "8080")),
-                        general: NetworkProfileDraft(ssid: "Fixture General"))
-    }
-
-    func testOptInValidationPersistenceAndVerifiedToggle() async throws {
-        let service = MockNetworkService()
-        let (network, defaults, name) = try setup(service)
         defer { defaults.removePersistentDomain(forName: name) }
-        await network.select(.work)
-        XCTAssertFalse(network.enabled)
-        XCTAssertNil(network.observed)
-        network.setEnabled(true)
-        network.setMode(.simulation)
+        let reader = ProxyReadFixture()
+        let switcher = ProxySwitcher(defaults: defaults, read: { await reader.read() })
+        await switcher.refresh()
+        XCTAssertEqual(switcher.status, .unknown)
 
-        var invalid = profiles
-        invalid.work.http.host = "https://user:password@proxy.example"
-        XCTAssertThrowsError(try network.save(invalid)) { XCTAssertEqual($0 as? NetworkIssue, .invalidProxy) }
-        invalid = profiles
-        invalid.general.ssid = invalid.work.ssid
-        XCTAssertThrowsError(try network.save(invalid)) { XCTAssertEqual($0 as? NetworkIssue, .duplicateSSID) }
-        try network.save(profiles)
-        await network.refresh()
-        XCTAssertNil(network.verifiedMode)
-        await network.select(.work)
-        XCTAssertNil(network.verifiedMode)
-
-        await network.initializeSimulation()
-        XCTAssertEqual(network.verifiedMode, .general)
-        await network.select(.work)
-        XCTAssertEqual(network.verifiedMode, .work)
-        let applied = try await service.read()
-        XCTAssertEqual(applied.profile?.http?.port, 8080)
-        await network.select(.work)
-        let unchanged = try await service.read()
-        XCTAssertEqual(unchanged, applied)
-        await network.restoreBackup()
-        XCTAssertEqual(network.verifiedMode, .general)
-        network.setEnabled(false)
-        XCTAssertNil(network.observed)
-        let reopened = NetworkSwitcher(defaults: defaults, service: service)
-        XCTAssertEqual(reopened.profiles, profiles)
-        XCTAssertFalse(reopened.enabled)
+        switcher.setEnabled(true)
+        await switcher.refresh()
+        XCTAssertEqual(switcher.status, .disabled)
+        await reader.update(.mixed)
+        await switcher.refresh()
+        XCTAssertEqual(switcher.status, .mixed)
+        await reader.update(.permissionRequired)
+        await switcher.refresh()
+        XCTAssertEqual(switcher.status, .permissionRequired)
+        await reader.update(.error)
+        await switcher.refresh()
+        XCTAssertEqual(switcher.status, .error)
+        switcher.setEnabled(false)
+        XCTAssertEqual(switcher.status, .unknown)
     }
 
-    func testUnrecognizedProfileIsNeverOverwrittenAndDisabledProxyIsNotStored() async throws {
-        let service = FailingNetworkSimulation()
-        let (network, defaults, name) = try setup(service)
-        defer { defaults.removePersistentDomain(forName: name) }
-        network.setEnabled(true)
-        network.setMode(.simulation)
-        var drafts = profiles
-        drafts.general.http.host = "unused-proxy.example"
-        drafts.general.http.port = "9876"
-        try network.save(drafts)
-        let data = try XCTUnwrap(defaults.data(forKey: "networkSwitcher.profiles"))
-        XCTAssertNil(String(decoding: data, as: UTF8.self).range(of: "unused-proxy.example"))
-        XCTAssertEqual(network.profiles.general.http, NetworkProxyDraft())
-        await network.initializeSimulation()
-
-        let external = NetworkSnapshot(profile: .init(ssid: "Fixture External", http: nil, https: nil))
-        service.current = external
-        await network.select(.work)
-        XCTAssertEqual(network.issue, .changed)
-        XCTAssertNil(network.verifiedMode)
-        XCTAssertEqual(service.current, external)
-        XCTAssertEqual(service.switchAttempts, 1)
-    }
-
-    func testBackupFailureLeavesProfileIntactAndVerificationFailureRollsBack() async throws {
-        let service = FailingNetworkSimulation()
-        let (network, defaults, name) = try setup(service)
-        defer { defaults.removePersistentDomain(forName: name) }
-        network.setEnabled(true)
-        network.setMode(.simulation)
-        try network.save(profiles)
-        await network.initializeSimulation()
-        let initial = service.current
-
-        service.failBackup = true
-        await network.select(.work)
-        XCTAssertEqual(network.issue, .backupFailed)
-        XCTAssertEqual(service.current, initial)
-
-        service.failBackup = false
-        service.onBackup = { [weak network] in await network?.select(.general) }
-        service.failVerification = true
-        await network.select(.work)
-        XCTAssertEqual(network.issue, .rolledBack)
-        XCTAssertEqual(network.verifiedMode, .general)
-        XCTAssertEqual(service.switchAttempts, 2)
-
-        service.failVerification = true
-        service.externalChange = true
-        await network.select(.work)
-        XCTAssertEqual(network.activity, .recoveryRequired)
-        XCTAssertNil(network.verifiedMode)
-        XCTAssertNil(service.current.profile)
-    }
-}
-
-@MainActor
-private final class FailingNetworkSimulation: NetworkSimulationService {
-    var current = NetworkSnapshot(profile: nil)
-    var failBackup = false
-    var failVerification = false
-    var externalChange = false
-    var onBackup: (() async -> Void)?
-    private(set) var switchAttempts = 0
-    private var failNextRead = false
-
-    func read() async throws -> NetworkSnapshot {
-        if failNextRead {
-            failNextRead = false
-            throw NetworkIssue.verificationFailed
-        }
-        return current
-    }
-
-    func backup(_ snapshot: NetworkSnapshot) async throws {
-        if failBackup { throw NetworkIssue.backupFailed }
-        await onBackup?()
-    }
-
-    func switchProfile(_ profile: NetworkProfile, expected: NetworkSnapshot) async throws -> NetworkSnapshot {
-        guard current == expected else { throw NetworkIssue.changed }
-        switchAttempts += 1
-        let receipt = NetworkSnapshot(profile: profile)
-        current = externalChange ? NetworkSnapshot(profile: nil) : receipt
-        failNextRead = failVerification
-        return receipt
-    }
-
-    func restore(_ snapshot: NetworkSnapshot, expected: NetworkSnapshot) async throws {
-        guard current == expected else { throw NetworkIssue.changed }
-        current = NetworkSnapshot(profile: snapshot.profile)
-    }
-}
-
-@MainActor
-final class AssistedNetworkTests: XCTestCase {
-    private actor ProxyFixture {
-        var reads = 0
-
-        func read() -> AssistedProxyStatus {
-            reads += 1
-            return AssistedProxyStatus(flags: [
-                "HTTPEnable": 1, "HTTPSEnable": 0, "ProxyAutoConfigEnable": 3,
-                "HTTPProxy": "proxy.example"
-            ])
-        }
-    }
-
-    func testSleepInvalidationDiscardsAnInFlightProxyReading() async throws {
+    func testInvalidationDiscardsPendingSnapshot() async throws {
         let name = "clipdesk.test.proxy-invalidation." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        let started = expectation(description: "Read started")
-        let network = NetworkSwitcher(defaults: defaults, readProxyStatus: {
+        let started = expectation(description: "Reader entered")
+        let switcher = ProxySwitcher(defaults: defaults, read: {
             started.fulfill()
             try? await Task.sleep(for: .milliseconds(150))
-            return AssistedProxyStatus(flags: ["HTTPEnable": 1])
+            return .enabled
         })
-        network.setEnabled(true)
-        let read = Task { await network.checkProxyStatus() }
+        switcher.setEnabled(true)
+        let pending = Task { await switcher.refresh() }
         await fulfillment(of: [started], timeout: 2)
-        network.invalidateProxyStatus()
-        await read.value
-        XCTAssertNil(network.proxyStatus)
-        XCTAssertNil(network.proxyCheckedAt)
+        XCTAssertEqual(switcher.status, .updating)
+        switcher.invalidate()
+        await pending.value
+        XCTAssertEqual(switcher.status, .unknown)
     }
 
-    func testApprovedShortcutOnlyOpensFromExplicitAssistedAction() throws {
-        let name = "clipdesk.test.approved-shortcut." + UUID().uuidString
+    func testLegacyVisibilityMigratesWithoutDeletingSavedPreferences() throws {
+        let name = "clipdesk.test.proxy-migration." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        var requests: [URL] = []
-        let network = NetworkSwitcher(defaults: defaults, openShortcutURL: {
-            requests.append($0)
-            return true
-        })
-        XCTAssertFalse(network.runApprovedShortcut())
-        network.setEnabled(true)
-        XCTAssertFalse(network.saveActions(work: "A", personal: "a"))
-        XCTAssertFalse(network.saveActions(work: "A", personal: ""))
-        XCTAssertTrue(network.saveActions(work: "A", personal: "B"))
-        XCTAssertTrue(requests.isEmpty)
-        XCTAssertTrue(network.runMode(.work))
-        XCTAssertTrue(network.workSelected)
-        XCTAssertTrue(network.runMode(.personal))
-        XCTAssertFalse(network.workSelected)
-        XCTAssertEqual(requests.map { $0.query }, ["name=A", "name=B"])
-        requests.removeAll()
-        XCTAssertTrue(network.saveActions(work: "", personal: ""))
-        XCTAssertFalse(network.runMode(.work))
-        XCTAssertNil(network.requestedAction)
-        XCTAssertFalse(network.saveApprovedShortcutName("Dua\nbaris"))
-        XCTAssertTrue(network.saveApprovedShortcutName("  Jaringan & Uji  "))
-        XCTAssertTrue(requests.isEmpty)
-        XCTAssertTrue(network.runApprovedShortcut())
-        let url = try XCTUnwrap(requests.first)
-        let components = try XCTUnwrap(URLComponents(url: url, resolvingAgainstBaseURL: false))
-        XCTAssertEqual(components.scheme, "shortcuts")
-        XCTAssertEqual(components.host, "run-shortcut")
-        XCTAssertEqual(components.queryItems, [URLQueryItem(name: "name", value: "Jaringan & Uji")])
-        XCTAssertNil(network.verifiedMode)
-
-        network.setMode(.simulation)
-        XCTAssertFalse(network.runApprovedShortcut())
-        network.setMode(.assisted)
-        XCTAssertTrue(network.saveApprovedShortcutName(""))
-        XCTAssertFalse(network.runApprovedShortcut())
-        XCTAssertEqual(requests.count, 1)
+        defaults.set(true, forKey: "networkSwitcher.enabled")
+        let switcher = ProxySwitcher(defaults: defaults)
+        XCTAssertTrue(switcher.enabled)
+        switcher.setEnabled(false)
+        XCTAssertFalse(ProxySwitcher(defaults: defaults).enabled)
+        XCTAssertTrue(defaults.bool(forKey: "networkSwitcher.enabled"))
     }
 
-    func testAssistedChecksAreExplicitAndNeverSetVerifiedMode() async throws {
-        let name = "clipdesk.test.assisted." + UUID().uuidString
+    func testNativeReaderRunsInSignedHostWithoutWritingSettings() async {
+        let status = await SystemProxyReader.read()
+        switch status {
+        case .enabled, .disabled, .mixed:
+            print("Proxy native read: current primary service resolved and flags recognized")
+        case .permissionRequired:
+            print("Proxy native read: permission required")
+        case .unknown:
+            print("Proxy native read: current primary service or proxy configuration unresolved")
+        case .error:
+            print("Proxy native read: SystemConfiguration error")
+        case .updating, .applying:
+            XCTFail("Native reader returned a UI-only state")
+        case .recoveryRequired:
+            XCTFail("Native reader returned a write-only recovery state")
+        }
+    }
+
+    func testProxyConfigurationPatchPreservesNonFlagKeys() throws {
+        let initial: [String: Any] = [
+            "HTTPEnable": 0,
+            "HTTPProxy": "proxy.example.invalid",
+            "HTTPPort": 8080,
+            "HTTPUser": "staff",
+            "HTTPSEnable": 0,
+            "HTTPSProxy": "proxy.example.invalid",
+            "HTTPSPort": 8443,
+            "HTTPSUser": "staff",
+            "ExceptionsList": ["*.local", "169.254/16"],
+            "ExcludeSimpleHostnames": 1,
+            "ProxyAutoConfigEnable": 1,
+            "ProxyAutoConfigURLString": "https://pac.example.invalid/proxy.pac",
+            "ProxyAutoDiscoveryEnable": 1,
+            "SOCKSEnable": 0
+        ]
+
+        let enabled = ProxyConfigurationPatch.applying(enable: true, to: initial)
+        XCTAssertEqual(enabled["HTTPEnable"] as? Int, 1)
+        XCTAssertEqual(enabled["HTTPSEnable"] as? Int, 1)
+        XCTAssertEqual(enabled["HTTPProxy"] as? String, "proxy.example.invalid")
+        XCTAssertEqual(enabled["HTTPPort"] as? Int, 8080)
+        XCTAssertEqual(enabled["HTTPUser"] as? String, "staff")
+        XCTAssertEqual(enabled["HTTPSProxy"] as? String, "proxy.example.invalid")
+        XCTAssertEqual(enabled["HTTPSPort"] as? Int, 8443)
+        XCTAssertEqual(enabled["HTTPSUser"] as? String, "staff")
+        XCTAssertEqual(enabled["ExceptionsList"] as? [String], ["*.local", "169.254/16"])
+        XCTAssertEqual(enabled["ExcludeSimpleHostnames"] as? Int, 1)
+        XCTAssertEqual(enabled["ProxyAutoConfigEnable"] as? Int, 1)
+        XCTAssertEqual(enabled["ProxyAutoConfigURLString"] as? String, "https://pac.example.invalid/proxy.pac")
+        XCTAssertEqual(enabled["ProxyAutoDiscoveryEnable"] as? Int, 1)
+        XCTAssertEqual(enabled["SOCKSEnable"] as? Int, 0)
+
+        let disabled = ProxyConfigurationPatch.applying(enable: false, to: enabled)
+        XCTAssertEqual(disabled["HTTPEnable"] as? Int, 0)
+        XCTAssertEqual(disabled["HTTPSEnable"] as? Int, 0)
+        XCTAssertEqual(disabled["HTTPProxy"] as? String, "proxy.example.invalid")
+        XCTAssertEqual(disabled["HTTPSPort"] as? Int, 8443)
+        XCTAssertEqual(disabled["ExceptionsList"] as? [String], ["*.local", "169.254/16"])
+    }
+
+    func testProxyEndpointReadValidation() {
+        XCTAssertNil(ProxyEndpoint.read(hostKey: kSCPropNetProxiesHTTPProxy,
+                                        portKey: kSCPropNetProxiesHTTPPort,
+                                        in: ["HTTPProxy": "   ", "HTTPPort": 8080]))
+        XCTAssertNil(ProxyEndpoint.read(hostKey: kSCPropNetProxiesHTTPProxy,
+                                        portKey: kSCPropNetProxiesHTTPPort,
+                                        in: ["HTTPProxy": "proxy.example.invalid", "HTTPPort": 0]))
+        XCTAssertNil(ProxyEndpoint.read(hostKey: kSCPropNetProxiesHTTPProxy,
+                                        portKey: kSCPropNetProxiesHTTPPort,
+                                        in: ["HTTPProxy": "proxy.example.invalid", "HTTPPort": 65_536]))
+        let valid = ProxyEndpoint.read(hostKey: kSCPropNetProxiesHTTPProxy,
+                                       portKey: kSCPropNetProxiesHTTPPort,
+                                       in: ["HTTPProxy": " proxy.example.invalid ", "HTTPPort": 8080])
+        XCTAssertEqual(valid, ProxyEndpoint(host: "proxy.example.invalid", port: 8080))
+        XCTAssertTrue(valid?.isComplete == true)
+    }
+
+    func testRollbackGuardChecksLocationServiceAndExternalChanges() {
+        let off = ProxyFlags(http: false, https: false)
+        let on = ProxyFlags(http: true, https: true)
+        let mixed = ProxyFlags(http: true, https: false)
+        let matchingSnapshot = ProxySnapshot(locationID: "loc-1", serviceID: "svc-1", flags: on)
+
+        XCTAssertTrue(ProxyConfigurationPatch.shouldAttemptRollback(
+            current: matchingSnapshot,
+            expectedLocationID: "loc-1",
+            expectedServiceID: "svc-1",
+            previousFlags: off,
+            targetFlags: on,
+            applySucceeded: false
+        ))
+        XCTAssertFalse(ProxyConfigurationPatch.shouldAttemptRollback(
+            current: matchingSnapshot,
+            expectedLocationID: "loc-1",
+            expectedServiceID: "svc-1",
+            previousFlags: off,
+            targetFlags: on,
+            applySucceeded: true
+        ))
+        XCTAssertFalse(ProxyConfigurationPatch.shouldAttemptRollback(
+            current: ProxySnapshot(locationID: "loc-2", serviceID: "svc-1", flags: on),
+            expectedLocationID: "loc-1",
+            expectedServiceID: "svc-1",
+            previousFlags: off,
+            targetFlags: on,
+            applySucceeded: false
+        ))
+        XCTAssertFalse(ProxyConfigurationPatch.shouldAttemptRollback(
+            current: ProxySnapshot(locationID: "loc-1", serviceID: "svc-1", flags: mixed),
+            expectedLocationID: "loc-1",
+            expectedServiceID: "svc-1",
+            previousFlags: off,
+            targetFlags: on,
+            applySucceeded: false
+        ))
+        XCTAssertFalse(ProxyConfigurationPatch.shouldAttemptRollback(
+            current: ProxySnapshot(locationID: "loc-1", serviceID: "svc-1", flags: off),
+            expectedLocationID: "loc-1",
+            expectedServiceID: "svc-1",
+            previousFlags: off,
+            targetFlags: on,
+            applySucceeded: false
+        ))
+    }
+
+    func testWriteWorkModeTransitionsNoticesRollbackAndAuthorizationLifecycle() async throws {
+        let name = "clipdesk.test.proxy-write." + UUID().uuidString
         let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
         defer { defaults.removePersistentDomain(forName: name) }
-        let fixture = ProxyFixture()
-        var opened = 0
-        let network = NetworkSwitcher(defaults: defaults, openSystemSettings: {
-            opened += 1
-            return true
-        }, readProxyStatus: { await fixture.read() })
 
-        XCTAssertEqual(network.mode, .assisted)
-        await network.checkProxyStatus()
-        XCTAssertFalse(network.openAssistedSettings())
-        network.setEnabled(true)
-        await network.refresh()
-        let startupReads = await fixture.reads
-        XCTAssertEqual(startupReads, 0)
-        XCTAssertEqual(opened, 0)
-        await network.checkProxyStatus()
-        XCTAssertEqual(network.proxyStatus?.http, true)
-        XCTAssertEqual(network.proxyStatus?.https, false)
-        XCTAssertNil(network.proxyStatus?.automaticConfiguration)
-        XCTAssertNil(network.proxyStatus?.autoDiscovery)
-        XCTAssertNotNil(network.proxyCheckedAt)
-        XCTAssertNil(network.verifiedMode)
+        let http = ProxyEndpoint(host: "proxy.example.invalid", port: 8080)
+        let https = ProxyEndpoint(host: "proxy.example.invalid", port: 8443)
+        let incompleteOff = ProxySnapshot(locationID: "loc-1", serviceID: "svc-1", serviceName: "Wi-Fi",
+                                          flags: ProxyFlags(http: false, https: false))
+        let readyOff = ProxySnapshot(locationID: "loc-1", serviceID: "svc-1", serviceName: "Wi-Fi",
+                                     flags: ProxyFlags(http: false, https: false),
+                                     httpEndpoint: http, httpsEndpoint: https)
+        let readyOn = ProxySnapshot(locationID: "loc-1", serviceID: "svc-1", serviceName: "Wi-Fi",
+                                    flags: ProxyFlags(http: true, https: true),
+                                    httpEndpoint: http, httpsEndpoint: https)
 
-        XCTAssertTrue(network.openAssistedSettings())
-        XCTAssertEqual(opened, 1)
-        XCTAssertNil(network.proxyCheckedAt)
-        network.setMode(.simulation)
-        await network.checkProxyStatus()
-        XCTAssertFalse(network.openAssistedSettings())
-        let finalReads = await fixture.reads
-        XCTAssertEqual(finalReads, 1)
-        XCTAssertEqual(NetworkSwitcher(defaults: defaults).mode, .simulation)
+        let backend = MockProxyWriteBackend(snapshot: incompleteOff)
+        let switcher = ProxySwitcher(defaults: defaults, backend: backend)
+        switcher.setEnabled(true)
+        await switcher.refresh()
+        XCTAssertEqual(switcher.status, .disabled)
+        XCTAssertFalse(switcher.hasCompleteWorkEndpoints)
+
+        // Turning ON without configured endpoints fails locally before requesting authorization.
+        await switcher.setWorkMode(true)
+        XCTAssertEqual(switcher.status, .disabled)
+        XCTAssertEqual(switcher.notice, .endpointsIncomplete)
+        let writesAfterIncomplete = await backend.writeCount
+        XCTAssertEqual(writesAfterIncomplete, 0)
+
+        await backend.setSnapshot(readyOff)
+        await switcher.refresh()
+        XCTAssertTrue(switcher.hasCompleteWorkEndpoints)
+
+        // Cancelled authorization keeps baseline and reports cancellation.
+        await backend.setNextOutcome(.cancelledOrDenied)
+        await switcher.setWorkMode(true)
+        XCTAssertEqual(switcher.status, .disabled)
+        XCTAssertEqual(switcher.notice, .authorizationCancelled)
+
+        // Popover closing for SecurityAgent while applying must not discard the write result.
+        let enteredWrite = expectation(description: "Write entered")
+        await backend.setWriteBarrier(entered: enteredWrite, outcome: .succeeded(readyOn))
+        let writeTask = Task { await switcher.setWorkMode(true) }
+        await fulfillment(of: [enteredWrite], timeout: 2)
+        XCTAssertEqual(switcher.status, .applying)
+        switcher.invalidate(reason: .panelClosed)
+        await backend.releaseWriteBarrier()
+        await writeTask.value
+        XCTAssertEqual(switcher.status, .enabled)
+        XCTAssertNil(switcher.notice)
+
+        // External conflict updates snapshot.
+        await backend.setNextOutcome(.conflicted(readyOff))
+        await switcher.setWorkMode(false)
+        XCTAssertEqual(switcher.status, .disabled)
+        XCTAssertEqual(switcher.notice, .changedExternally)
+
+        // Rollback preserves previous snapshot with notice.
+        await backend.setNextOutcome(.rolledBack(readyOff))
+        await switcher.setWorkMode(true)
+        XCTAssertEqual(switcher.status, .disabled)
+        XCTAssertEqual(switcher.notice, .writeFailedReverted)
+
+        // Unrecoverable failure requires manual recovery.
+        await backend.setNextOutcome(.recoveryRequired(nil))
+        await switcher.setWorkMode(true)
+        XCTAssertEqual(switcher.status, .recoveryRequired)
+        XCTAssertEqual(switcher.notice, .recoveryRequired)
+        XCTAssertFalse(switcher.canToggleWorkMode)
+
+        // Sleep/lock invalidates cached authorization.
+        switcher.invalidate(reason: .sessionSuspended)
+        XCTAssertEqual(switcher.status, .unknown)
+        let authInvalidations = await backend.authInvalidationCount
+        XCTAssertEqual(authInvalidations, 1)
     }
+
+    func testLegacySandboxMigrationCopiesStoreAndPrefsWithoutResurrectingAfterReset() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let legacyStoreDir = root.appendingPathComponent("Legacy/Application Support/ClipDesk/Store", isDirectory: true)
+        let legacyAssetsDir = legacyStoreDir.appendingPathComponent("ClipDesk.store.assets", isDirectory: true)
+        let legacyPrefsURL = root.appendingPathComponent("Legacy/Preferences/com.example.clipdesk.plist")
+        let destStoreDir = root.appendingPathComponent("Live/Application Support/ClipDesk/Store", isDirectory: true)
+
+        try FileManager.default.createDirectory(at: legacyAssetsDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: legacyPrefsURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try Data("SQLite format 3\0fixture".utf8).write(to: legacyStoreDir.appendingPathComponent("ClipDesk.store"))
+        try Data("wal".utf8).write(to: legacyStoreDir.appendingPathComponent("ClipDesk.store-wal"))
+        try Data("blob".utf8).write(to: legacyAssetsDir.appendingPathComponent("item.bin"))
+
+        let plist: [String: Any] = [
+            "clipdesk.captureConsent": "history",
+            "clipdesk.automaticCapture": true,
+            "proxySwitcher.showStatus": true,
+            "NSWindow Frame Main": "0 0 100 100"
+        ]
+        let plistData = try PropertyListSerialization.data(fromPropertyList: plist, format: .xml, options: 0)
+        try plistData.write(to: legacyPrefsURL)
+
+        let suite = "clipdesk.test.legacy-migration." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        LegacySandboxMigration.migrate(
+            legacyStoreDirectory: legacyStoreDir,
+            legacyPreferencesURL: legacyPrefsURL,
+            destinationStoreDirectory: destStoreDir,
+            defaults: defaults
+        )
+
+        XCTAssertTrue(defaults.bool(forKey: LegacySandboxMigration.migratedKey))
+        XCTAssertEqual(defaults.string(forKey: AppCoordinator.consentKey), "history")
+        XCTAssertTrue(defaults.bool(forKey: "proxySwitcher.showStatus"))
+        XCTAssertNil(defaults.object(forKey: "NSWindow Frame Main"))
+        XCTAssertEqual(try Data(contentsOf: destStoreDir.appendingPathComponent("ClipDesk.store")),
+                       Data("SQLite format 3\0fixture".utf8))
+        XCTAssertEqual(try Data(contentsOf: destStoreDir.appendingPathComponent("ClipDesk.store.assets/item.bin")),
+                       Data("blob".utf8))
+        // Legacy source files remain intact as a backup.
+        XCTAssertTrue(FileManager.default.fileExists(atPath: legacyStoreDir.appendingPathComponent("ClipDesk.store").path))
+
+        // Simulate Clear All removing the live store while keeping the migration marker.
+        try FileManager.default.removeItem(at: destStoreDir)
+        defaults.removeObject(forKey: AppCoordinator.consentKey)
+        LegacySandboxMigration.migrate(
+            legacyStoreDirectory: legacyStoreDir,
+            legacyPreferencesURL: legacyPrefsURL,
+            destinationStoreDirectory: destStoreDir,
+            defaults: defaults
+        )
+        XCTAssertFalse(FileManager.default.fileExists(atPath: destStoreDir.appendingPathComponent("ClipDesk.store").path))
+        XCTAssertNil(defaults.string(forKey: AppCoordinator.consentKey))
+    }
+
+    func testLegacySandboxMigrationDoesNotOverwriteExistingDestinationStore() throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let legacyStoreDir = root.appendingPathComponent("Legacy/Store", isDirectory: true)
+        let destStoreDir = root.appendingPathComponent("Live/Store", isDirectory: true)
+        let legacyPrefsURL = root.appendingPathComponent("Legacy/prefs.plist")
+        try FileManager.default.createDirectory(at: legacyStoreDir, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: destStoreDir, withIntermediateDirectories: true)
+        try Data("legacy".utf8).write(to: legacyStoreDir.appendingPathComponent("ClipDesk.store"))
+        try Data("live".utf8).write(to: destStoreDir.appendingPathComponent("ClipDesk.store"))
+
+        let suite = "clipdesk.test.legacy-existing." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: suite))
+        defer { defaults.removePersistentDomain(forName: suite) }
+
+        LegacySandboxMigration.migrate(
+            legacyStoreDirectory: legacyStoreDir,
+            legacyPreferencesURL: legacyPrefsURL,
+            destinationStoreDirectory: destStoreDir,
+            defaults: defaults
+        )
+
+        XCTAssertEqual(try Data(contentsOf: destStoreDir.appendingPathComponent("ClipDesk.store")),
+                       Data("live".utf8))
+        XCTAssertTrue(defaults.bool(forKey: LegacySandboxMigration.migratedKey))
+    }
+
+    func testProxyConfigurationPatchApplyingEndpointsPreservesFlagsAndExceptions() {
+        let initial: [String: Any] = [
+            "HTTPEnable": 0,
+            "HTTPSEnable": 0,
+            "ExceptionsList": ["*.local"],
+            "ExcludeSimpleHostnames": 1
+        ]
+        let updated = ProxyConfigurationPatch.applyingEndpoints(
+            httpHost: " proxy.example.invalid ", httpPort: 8080,
+            httpsHost: "proxy.example.invalid", httpsPort: 8443,
+            to: initial
+        )
+        XCTAssertEqual(updated["HTTPEnable"] as? Int, 0)
+        XCTAssertEqual(updated["HTTPSEnable"] as? Int, 0)
+        XCTAssertEqual(updated["HTTPProxy"] as? String, "proxy.example.invalid")
+        XCTAssertEqual(updated["HTTPPort"] as? Int, 8080)
+        XCTAssertEqual(updated["HTTPSProxy"] as? String, "proxy.example.invalid")
+        XCTAssertEqual(updated["HTTPSPort"] as? Int, 8443)
+        XCTAssertEqual(updated["ExceptionsList"] as? [String], ["*.local"])
+        XCTAssertEqual(updated["ExcludeSimpleHostnames"] as? Int, 1)
+    }
+
+    func testOfficeWiFiEvaluationDetectsAlignmentAndMismatches() {
+        let unauthorized = WiFiSnapshot(authorization: .notDetermined, ssid: nil, powerOn: true)
+        XCTAssertEqual(OfficeWiFiEvaluator.evaluate(wifi: unauthorized, officeSSID: "SAT_WIFI", proxyStatus: .disabled),
+                       .unavailable)
+
+        let disconnected = WiFiSnapshot(authorization: .authorized, ssid: nil, powerOn: false)
+        XCTAssertEqual(OfficeWiFiEvaluator.evaluate(wifi: disconnected, officeSSID: "SAT_WIFI", proxyStatus: .disabled),
+                       .disconnected)
+
+        let officeWiFi = WiFiSnapshot(authorization: .authorized, ssid: "SAT_WIFI", powerOn: true)
+        XCTAssertEqual(OfficeWiFiEvaluator.evaluate(wifi: officeWiFi, officeSSID: "SAT_WIFI", proxyStatus: .enabled),
+                       .alignedOffice(ssid: "SAT_WIFI"))
+        XCTAssertEqual(OfficeWiFiEvaluator.evaluate(wifi: officeWiFi, officeSSID: "SAT_WIFI", proxyStatus: .disabled),
+                       .officeWithoutProxy(ssid: "SAT_WIFI"))
+        XCTAssertTrue(OfficeWiFiStatus.officeWithoutProxy(ssid: "SAT_WIFI").hasMismatchWarning)
+
+        let kostWiFi = WiFiSnapshot(authorization: .authorized, ssid: "KOST_WIFI", powerOn: true)
+        XCTAssertEqual(OfficeWiFiEvaluator.evaluate(wifi: kostWiFi, officeSSID: "SAT_WIFI", proxyStatus: .enabled),
+                       .externalWithProxy(ssid: "KOST_WIFI"))
+        XCTAssertTrue(OfficeWiFiStatus.externalWithProxy(ssid: "KOST_WIFI").hasMismatchWarning)
+        XCTAssertEqual(OfficeWiFiEvaluator.evaluate(wifi: kostWiFi, officeSSID: "SAT_WIFI", proxyStatus: .disabled),
+                       .externalNormal(ssid: "KOST_WIFI"))
+    }
+
+    func testProxySwitcherWiFiPermissionConnectHelperRegistrationAndEndpointEditor() async throws {
+        let name = "clipdesk.test.proxy-wifi-helper." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+
+        let initial = ProxySnapshot(locationID: "loc-1", serviceID: "svc-1", serviceName: "Wi-Fi",
+                                    flags: ProxyFlags(http: false, https: false), exceptionsCount: 2)
+        let configured = ProxySnapshot(locationID: "loc-1", serviceID: "svc-1", serviceName: "Wi-Fi",
+                                       flags: ProxyFlags(http: false, https: false),
+                                       httpEndpoint: ProxyEndpoint(host: "proxy.example.invalid", port: 8080),
+                                       httpsEndpoint: ProxyEndpoint(host: "proxy.example.invalid", port: 8443),
+                                       exceptionsCount: 2)
+        let backend = MockProxyWriteBackend(snapshot: initial)
+        let wifi = MockWiFiContextBackend()
+        let helper = MockProxyHelperManager()
+        let switcher = ProxySwitcher(defaults: defaults, backend: backend, wifiBackend: wifi, helperManager: helper)
+        switcher.setEnabled(true)
+        await switcher.refresh()
+
+        XCTAssertEqual(switcher.officeSSID, "SAT_WIFI")
+        XCTAssertEqual(switcher.exceptionsCount, 2)
+        XCTAssertEqual(switcher.wifiSnapshot.authorization, .notDetermined)
+        XCTAssertEqual(switcher.helperStatus, .notRegistered)
+
+        await switcher.requestWiFiLocationPermission()
+        XCTAssertEqual(switcher.wifiSnapshot.authorization, .authorized)
+        XCTAssertEqual(switcher.officeWiFiStatus, .externalNormal(ssid: "KOST_WIFI"))
+
+        await switcher.connectToOfficeWiFi()
+        XCTAssertEqual(switcher.wifiConnectMessage, "Wi-Fi SAT_WIFI tidak berada dalam jangkauan saat ini.")
+
+        switcher.enableBackgroundHelper()
+        XCTAssertEqual(switcher.helperStatus, .requiresApproval)
+        XCTAssertTrue(helper.openedLoginItems)
+
+        helper.setStatus(.enabled)
+        switcher.refreshHelperStatus()
+        XCTAssertEqual(switcher.helperStatus, .enabled)
+
+        await backend.setNextOutcome(.succeeded(configured))
+        let saved = await switcher.updateEndpoints(
+            httpHost: "proxy.example.invalid", httpPort: 8080,
+            httpsHost: "proxy.example.invalid", httpsPort: 8443
+        )
+        XCTAssertTrue(saved)
+        XCTAssertTrue(switcher.hasCompleteWorkEndpoints)
+    }
+}
+
+private actor ProxyReadFixture {
+    private var status: ProxyStatus = .disabled
+
+    func read() -> ProxyStatus { status }
+    func update(_ value: ProxyStatus) { status = value }
+}
+
+private actor MockProxyWriteBackend: ProxyBackend {
+    private var snapshot: ProxySnapshot
+    private var nextOutcome: ProxyWriteOutcome?
+    private var barrier: (entered: XCTestExpectation, outcome: ProxyWriteOutcome)?
+    private var barrierContinuation: CheckedContinuation<Void, Never>?
+    private(set) var writeCount = 0
+    private nonisolated(unsafe) var authInvalidations = 0
+    private let lock = NSLock()
+
+    init(snapshot: ProxySnapshot) {
+        self.snapshot = snapshot
+    }
+
+    var authInvalidationCount: Int {
+        lock.lock()
+        defer { lock.unlock() }
+        return authInvalidations
+    }
+
+    func setSnapshot(_ value: ProxySnapshot) { snapshot = value }
+    func setNextOutcome(_ outcome: ProxyWriteOutcome) { nextOutcome = outcome }
+
+    func setWriteBarrier(entered: XCTestExpectation, outcome: ProxyWriteOutcome) {
+        barrier = (entered, outcome)
+    }
+
+    func releaseWriteBarrier() {
+        barrierContinuation?.resume()
+        barrierContinuation = nil
+    }
+
+    func readSnapshot() async -> ProxySnapshot {
+        snapshot
+    }
+
+    func writeWorkMode(_ enable: Bool, expected: ProxySnapshot) async -> ProxyWriteOutcome {
+        writeCount += 1
+        if let activeBarrier = barrier {
+            barrier = nil
+            await withCheckedContinuation { continuation in
+                barrierContinuation = continuation
+                activeBarrier.entered.fulfill()
+            }
+            if case .succeeded(let updated) = activeBarrier.outcome { snapshot = updated }
+            return activeBarrier.outcome
+        }
+        let outcome = nextOutcome ?? .succeeded(expected)
+        nextOutcome = nil
+        if case .succeeded(let updated) = outcome { snapshot = updated }
+        if case .conflicted(let updated) = outcome { snapshot = updated }
+        if case .rolledBack(let updated) = outcome { snapshot = updated }
+        return outcome
+    }
+
+    func writeEndpoints(httpHost: String, httpPort: Int, httpsHost: String, httpsPort: Int,
+                        expected: ProxySnapshot) async -> ProxyWriteOutcome {
+        let outcome = nextOutcome ?? .succeeded(expected)
+        nextOutcome = nil
+        if case .succeeded(let updated) = outcome { snapshot = updated }
+        return outcome
+    }
+
+    nonisolated func invalidateAuthorization() {
+        lock.lock()
+        authInvalidations += 1
+        lock.unlock()
+    }
+}
+
+private final class MockWiFiContextBackend: WiFiContextBackend, @unchecked Sendable {
+    private let lock = NSLock()
+    private var authorization: WiFiLocationAuthorization = .notDetermined
+    private var ssid: String? = "KOST_WIFI"
+
+    func readSnapshot() async -> WiFiSnapshot {
+        lock.withLock {
+            WiFiSnapshot(authorization: authorization,
+                         ssid: authorization == .authorized ? ssid : nil,
+                         powerOn: true,
+                         interfaceName: "en0")
+        }
+    }
+
+    @MainActor
+    func requestLocationPermission() async -> WiFiLocationAuthorization {
+        lock.withLock {
+            authorization = .authorized
+            return .authorized
+        }
+    }
+
+    func connectToNetwork(ssid: String) async -> WiFiConnectOutcome {
+        let current = lock.withLock { self.ssid }
+        return current == ssid ? .alreadyConnected : .notInRange(ssid)
+    }
+
+    func startMonitoring(onChange: @escaping @Sendable () -> Void) {}
+    func stopMonitoring() {}
+}
+
+private final class MockProxyHelperManager: ProxyHelperManaging, @unchecked Sendable {
+    private let lock = NSLock()
+    private var _status: ProxyHelperStatus = .notRegistered
+    private var _openedLoginItems = false
+
+    var status: ProxyHelperStatus {
+        lock.lock()
+        defer { lock.unlock() }
+        return _status
+    }
+
+    var openedLoginItems: Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        return _openedLoginItems
+    }
+
+    func setStatus(_ value: ProxyHelperStatus) {
+        lock.lock()
+        _status = value
+        lock.unlock()
+    }
+
+    func register() throws {
+        lock.lock()
+        _status = .requiresApproval
+        lock.unlock()
+        throw NSError(domain: "SMAppServiceErrorDomain", code: 1)
+    }
+
+    func unregister() throws {
+        lock.lock()
+        _status = .notRegistered
+        lock.unlock()
+    }
+
+    @MainActor
+    func openLoginItemsSettings() {
+        lock.lock()
+        _openedLoginItems = true
+        lock.unlock()
+    }
+
+    func writeFlags(enable: Bool, expectedLocationID: String, expectedServiceID: String,
+                    expectedHTTP: Bool, expectedHTTPS: Bool) async -> ProxyHelperWriteAttempt { .unavailable }
+    func restoreConfiguration(expectedLocationID: String, expectedServiceID: String, expectedTargetHTTP: Bool,
+                              expectedTargetHTTPS: Bool, previousConfigurationData: Data,
+                              previousProtocolEnabled: Bool) async -> Bool { false }
+    func writeEndpoints(httpHost: String, httpPort: Int, httpsHost: String, httpsPort: Int,
+                        expectedLocationID: String, expectedServiceID: String) async -> ProxyHelperResultCode? { nil }
 }

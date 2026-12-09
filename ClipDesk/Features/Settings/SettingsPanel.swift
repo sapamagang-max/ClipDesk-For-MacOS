@@ -6,7 +6,7 @@ struct SettingsPanel: View {
     var shortcut: GlobalShortcut
     var loginItem: LoginItem
     var directPaste: DirectPaste
-    var network: NetworkSwitcher
+    var proxy: ProxySwitcher
 
     @State var tab: Section = .general
     @State private var retention = HistoryPreferences()
@@ -26,7 +26,7 @@ struct SettingsPanel: View {
         case storage = "Penyimpanan"
         case shortcuts = "Shortcut"
         case about = "Tentang"
-        case network = "Network Switcher"
+        case proxy = "Proxy Switcher"
         var icon: String {
             switch self {
             case .general: "slider.horizontal.3"
@@ -34,7 +34,7 @@ struct SettingsPanel: View {
             case .storage: "internaldrive"
             case .shortcuts: "keyboard"
             case .about: "info.circle"
-            case .network: "wifi"
+            case .proxy: "wifi"
             }
         }
         var id: Self { self }
@@ -72,7 +72,7 @@ struct SettingsPanel: View {
                     case .storage: storage
                     case .shortcuts: shortcuts
                     case .about: about
-                    case .network: NetworkSettingsView(network: network)
+                    case .proxy: ProxySettingsView(proxy: proxy)
                     }
                     if let message {
                         Text(message).font(.caption).foregroundStyle(.secondary)
