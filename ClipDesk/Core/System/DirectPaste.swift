@@ -100,8 +100,9 @@ final class DirectPaste {
         guard let request = pending else { return nil }
         pending = nil
         let task = Task { [weak self] in
-            // AppKit/cooperative activation may take a short time after popover dismissal.
-            for _ in 0..<4 {
+            // AppKit/cooperative activation may take a short time after popover dismissal,
+            // especially when returning focus to browsers or Electron apps.
+            for _ in 0..<10 {
                 do { try await Task.sleep(for: .milliseconds(60)) }
                 catch { return }
                 guard let self, !Task.isCancelled, self.isEnabled else { return }

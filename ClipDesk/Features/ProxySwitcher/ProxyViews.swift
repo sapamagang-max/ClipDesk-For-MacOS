@@ -1,3 +1,4 @@
+import AppKit
 import SwiftUI
 
 struct WorkModeCompactButton: View {
@@ -43,6 +44,14 @@ struct WorkModeCompactButton: View {
         .help(tooltipText)
         .accessibilityLabel(tooltipText)
         .contextMenu {
+            Button("Sambungkan ke \(proxy.officeSSID)", systemImage: "wifi") {
+                Task { await proxy.connectToOfficeWiFi() }
+            }
+            if proxy.helperStatus != .enabled {
+                Button("Pasang Helper Tanpa Sidik Jari…", systemImage: "lock.open") {
+                    Task { await proxy.installSystemHelper() }
+                }
+            }
             Button("Pengaturan Mode Kerja…", systemImage: "slider.horizontal.3", action: openSettings)
             Button("Periksa ulang status", systemImage: "arrow.clockwise") {
                 Task { await proxy.refresh() }
@@ -100,6 +109,9 @@ struct WorkModeCompactButton: View {
         case .externalNormal(let ssid):
             return "Mode Kerja nonaktif (\(ssid)) — klik untuk aktifkan"
         case .disconnected, .unavailable:
+            if let wifiConnectMessage = proxy.wifiConnectMessage {
+                return wifiConnectMessage
+            }
             if proxy.isWorkModeActive {
                 return "Mode Kerja aktif (HTTP & HTTPS) — klik untuk matikan"
             }
@@ -226,7 +238,9 @@ struct ProxySettingsView: View {
     let proxy: ProxySwitcher
     @State private var settingsOpenFailed = false
     @State private var officeSSIDDraft = ""
+    @State private var guestSSIDDraft = ""
     @State private var editingEndpoints = false
+    @State private var showingDiagnostics = false
     @State private var httpHostDraft = ""
     @State private var httpPortDraft = ""
     @State private var httpsHostDraft = ""
@@ -256,9 +270,15 @@ struct ProxySettingsView: View {
                         .fixedSize(horizontal: false, vertical: true)
                 }
 
+                if proxy.helperStatus != .enabled {
+                    helperSection
+                }
                 endpointEditorSection
                 officeWiFiSection
-                helperSection
+                diagnosticsSection
+                if proxy.helperStatus == .enabled {
+                    helperSection
+                }
             }
 
             Button("Buka Pengaturan Jaringan", systemImage: "gearshape") {
@@ -274,6 +294,7 @@ struct ProxySettingsView: View {
         }
         .onAppear {
             officeSSIDDraft = proxy.officeSSID
+            guestSSIDDraft = proxy.guestSSID
             syncEndpointDrafts()
             proxy.refreshHelperStatus()
         }
@@ -384,39 +405,82 @@ struct ProxySettingsView: View {
     private var officeWiFiSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Wi-Fi Kantor").font(.subheadline.weight(.semibold))
-            HStack(spacing: 6) {
-                TextField("Nama Wi-Fi (SSID)", text: $officeSSIDDraft)
-                    .textFieldStyle(.roundedBorder)
-                    .onSubmit { proxy.setOfficeSSID(officeSSIDDraft) }
-                Button("Simpan") {
-                    proxy.setOfficeSSID(officeSSIDDraft)
-                    officeSSIDDraft = proxy.officeSSID
+            Toggle("Pindah Wi-Fi otomatis saat Mode Kerja ON/OFF", isOn: Binding(
+                get: { proxy.autoSwitchWiFi },
+                set: proxy.setAutoSwitchWiFi
+            ))
+
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Wi-Fi Kerja (saat Mode Kerja ON)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    TextField("Nama Wi-Fi kantor (SSID)", text: $officeSSIDDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit {
+                            proxy.setOfficeSSID(officeSSIDDraft)
+                            officeSSIDDraft = proxy.officeSSID
+                        }
+                    Button("Simpan") {
+                        proxy.setOfficeSSID(officeSSIDDraft)
+                        officeSSIDDraft = proxy.officeSSID
+                    }
+                    .disabled(officeSSIDDraft.trimmingCharacters(in: .whitespacesAndNewlines) == proxy.officeSSID)
                 }
-                .disabled(officeSSIDDraft.trimmingCharacters(in: .whitespacesAndNewlines) == proxy.officeSSID)
             }
 
-            switch proxy.wifiSnapshot.authorization {
-            case .notDetermined:
-                PanelActionRow {
+            VStack(alignment: .leading, spacing: 4) {
+                Text("Wi-Fi Umum (opsional saat Mode Kerja OFF)")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                HStack(spacing: 6) {
+                    TextField("Misal: SAT Guest (kosongkan jika tidak perlu)", text: $guestSSIDDraft)
+                        .textFieldStyle(.roundedBorder)
+                        .onSubmit {
+                            proxy.setGuestSSID(guestSSIDDraft)
+                            guestSSIDDraft = proxy.guestSSID
+                        }
+                    Button("Simpan") {
+                        proxy.setGuestSSID(guestSSIDDraft)
+                        guestSSIDDraft = proxy.guestSSID
+                    }
+                    .disabled(guestSSIDDraft.trimmingCharacters(in: .whitespacesAndNewlines) == proxy.guestSSID)
+                }
+            }
+
+            PanelActionRow {
+                Button("Sambungkan ke \(proxy.officeSSID)", systemImage: "wifi") {
+                    Task { await proxy.connectToOfficeWiFi() }
+                }
+                .buttonStyle(.bordered)
+                .disabled(proxy.isBusy)
+
+                if proxy.wifiSnapshot.authorization == .notDetermined {
                     Button("Izinkan Deteksi Wi-Fi", systemImage: "location") {
                         Task { await proxy.requestWiFiLocationPermission() }
                     }
                     .buttonStyle(.bordered)
+                    .disabled(proxy.isBusy)
                 }
-                Text("Izin Lokasi macOS diperlukan hanya untuk membaca nama Wi-Fi aktif (\(proxy.officeSSID)) agar ClipDesk bisa memberi pengingat.")
+            }
+
+            if proxy.wifiSnapshot.authorization == .notDetermined {
+                Text("Izin Lokasi macOS diperlukan 1x agar ClipDesk dapat membaca & berpindah otomatis ke \(proxy.officeSSID) dengan aman.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-            case .denied, .restricted:
-                Text("Izin Lokasi dinonaktifkan. Aktifkan di Pengaturan Sistem → Privasi & Keamanan → Layanan Lokasi bila ingin deteksi \(proxy.officeSSID).")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            case .authorized:
-                PanelActionRow {
-                    Button("Cek sambungan \(proxy.officeSSID)", systemImage: "wifi") {
-                        Task { await proxy.connectToOfficeWiFi() }
+            } else if proxy.wifiSnapshot.authorization == .denied || proxy.wifiSnapshot.authorization == .restricted {
+                VStack(alignment: .leading, spacing: 6) {
+                    Text("Izin Lokasi dinonaktifkan. Aktifkan ClipDesk di Privasi & Keamanan → Layanan Lokasi agar perpindahan Wi-Fi otomatis ke \(proxy.officeSSID) dapat berjalan.")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Button("Buka Pengaturan Layanan Lokasi", systemImage: "location.circle") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices") {
+                            NSWorkspace.shared.open(url)
+                        }
                     }
+                    .controlSize(.small)
                     .buttonStyle(.bordered)
                 }
             }
@@ -433,39 +497,143 @@ struct ProxySettingsView: View {
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
     }
 
+    private var diagnosticsSection: some View {
+        DisclosureGroup("Diagnostik Wi-Fi & Helper", isExpanded: $showingDiagnostics) {
+            VStack(alignment: .leading, spacing: 6) {
+                let bundlePath = Bundle.main.bundleURL.path
+                let installedInApplications = bundlePath.hasPrefix("/Applications/")
+                diagnosticRow(
+                    title: "Bundel aktif",
+                    value: installedInApplications ? "/Applications/ClipDesk.app" : bundlePath,
+                    warning: !installedInApplications
+                )
+                diagnosticRow(
+                    title: "Helper root",
+                    value: helperDiagnosticLabel,
+                    warning: proxy.helperStatus != .enabled || proxy.helperReachable == false
+                )
+                if let report = proxy.wifiDiagnostics {
+                    diagnosticRow(
+                        title: "Layanan Lokasi OS",
+                        value: report.locationServicesEnabled ? "Aktif" : "Nonaktif",
+                        warning: !report.locationServicesEnabled
+                    )
+                    diagnosticRow(
+                        title: "Izin Lokasi ClipDesk",
+                        value: authorizationLabel(report.authorization),
+                        warning: report.authorization != .authorized
+                    )
+                    diagnosticRow(
+                        title: "Antarmuka Wi-Fi",
+                        value: "\(report.interfaceName ?? "-") · \(report.powerOn == true ? "Aktif" : (report.powerOn == false ? "Mati" : "-"))",
+                        warning: report.powerOn == false
+                    )
+                    diagnosticRow(
+                        title: "Wi-Fi saat ini",
+                        value: report.currentSSID ?? (report.authorization == .authorized ? "Tidak tersambung" : "Tersembunyi (butuh izin Lokasi)"),
+                        warning: false
+                    )
+                    diagnosticRow(
+                        title: "Target \(report.targetSSID)",
+                        value: report.targetDetected
+                            ? "Terdeteksi · \(report.targetSecurityLabel ?? "Terenkripsi")"
+                            : "Tidak terdeteksi dalam jangkauan",
+                        warning: !report.targetDetected
+                    )
+                    diagnosticRow(
+                        title: "Profil Keychain EAP",
+                        value: report.hasSavedEAPMetadata ? "Tersedia di login Keychain" : "Tidak ditemukan",
+                        warning: !report.hasSavedEAPMetadata
+                    )
+                } else {
+                    Text("Tekan 'Periksa sekarang' untuk mengecek status XPC Helper, Lokasi, dan jangkauan \(proxy.officeSSID).")
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+
+                PanelActionRow {
+                    Button(proxy.isRunningDiagnostics ? "Memeriksa…" : "Periksa sekarang",
+                           systemImage: "stethoscope") {
+                        Task { await proxy.runDiagnostics() }
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(proxy.isRunningDiagnostics)
+
+                    Button("Layanan Lokasi", systemImage: "location.circle") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.preference.security?Privacy_LocationServices") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+
+                    Button("Wi-Fi macOS", systemImage: "wifi") {
+                        if let url = URL(string: "x-apple.systempreferences:com.apple.wifi-settings-extension") {
+                            NSWorkspace.shared.open(url)
+                        }
+                    }
+                    .buttonStyle(.bordered)
+                }
+            }
+            .padding(.top, 6)
+        }
+        .onChange(of: showingDiagnostics) { _, expanded in
+            if expanded && proxy.wifiDiagnostics == nil {
+                Task { await proxy.runDiagnostics() }
+            }
+        }
+    }
+
     private var helperSection: some View {
         VStack(alignment: .leading, spacing: 8) {
             Text("Mode Tanpa Sidik Jari Berulang").font(.subheadline.weight(.semibold))
             switch proxy.helperStatus {
             case .enabled:
-                Label("Helper latar belakang aktif (1-klik tanpa sidik jari).", systemImage: "checkmark.shield")
-                    .font(.caption)
-                    .foregroundStyle(.green)
-                    .fixedSize(horizontal: false, vertical: true)
+                let reachable = proxy.helperReachable != false
+                Label(
+                    reachable
+                        ? "Helper root aktif (1-klik tanpa sidik jari)."
+                        : "Helper terpasang, tetapi XPC belum merespons. Coba pasang ulang atau restart ClipDesk.",
+                    systemImage: reachable ? "checkmark.shield" : "exclamationmark.shield"
+                )
+                .font(.caption)
+                .foregroundStyle(reachable ? .green : .orange)
+                .fixedSize(horizontal: false, vertical: true)
                 PanelActionRow {
-                    Button("Nonaktifkan Helper") { proxy.disableBackgroundHelper() }
+                    if proxy.isSystemHelperInstalled {
+                        Button("Hapus Helper Sistem") {
+                            Task { await proxy.uninstallSystemHelper() }
+                        }
+                        .disabled(proxy.isInstallingHelper)
+                    } else {
+                        Button("Nonaktifkan Helper") { proxy.disableBackgroundHelper() }
+                    }
                     Button("Cek Status") { proxy.refreshHelperStatus() }
                 }
             case .requiresApproval:
-                Label("Menunggu persetujuan di Pengaturan Sistem → Umum → Item Masuk & Ekstensi.", systemImage: "exclamationmark.shield")
+                Label("Menunggu persetujuan Item Masuk, atau pasang langsung sebagai Helper Sistem (1x admin).", systemImage: "exclamationmark.shield")
                     .font(.caption)
                     .foregroundStyle(.orange)
                     .fixedSize(horizontal: false, vertical: true)
                 PanelActionRow {
-                    Button("Buka Pengaturan Sistem") { proxy.openLoginItemsSettings() }
-                        .buttonStyle(.borderedProminent)
-                    Button("Periksa Lagi") { proxy.refreshHelperStatus() }
+                    Button(proxy.isInstallingHelper ? "Memasang…" : "Pasang Helper Sistem (1x Admin)", systemImage: "lock.open") {
+                        Task { await proxy.installSystemHelper() }
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(proxy.isInstallingHelper)
+                    Button("Item Masuk") { proxy.openLoginItemsSettings() }
                 }
             case .notRegistered, .unavailable:
-                Text("Saat ini otorisasi memakai Touch ID per sesi. Untuk berpindah tanpa sidik jari berulang, aktifkan helper latar belakang (perlu 1x persetujuan admin & disarankan menyimpan ClipDesk.app di /Applications).")
+                Text("Saat ini otorisasi memakai Touch ID setiap kali mengubah proxy. Pasang Helper Sistem di /Library/LaunchDaemons (1x izin admin) agar Mode Kerja berjalan 1-klik tanpa sidik jari berulang.")
                     .font(.caption)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 PanelActionRow {
-                    Button("Aktifkan Helper (1x Persetujuan)", systemImage: "lock.open") {
-                        proxy.enableBackgroundHelper()
+                    Button(proxy.isInstallingHelper ? "Memasang…" : "Pasang Helper Sistem (1x Admin)", systemImage: "lock.open") {
+                        Task { await proxy.installSystemHelper() }
                     }
-                    .buttonStyle(.bordered)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(proxy.isInstallingHelper)
                 }
             }
             if let helperMessage = proxy.helperMessage {
@@ -478,6 +646,42 @@ struct ProxySettingsView: View {
         .padding(8)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(.quaternary, in: RoundedRectangle(cornerRadius: 8))
+    }
+
+    private var helperDiagnosticLabel: String {
+        switch proxy.helperStatus {
+        case .enabled:
+            if proxy.helperReachable == true { return "Aktif (XPC OK)" }
+            if proxy.helperReachable == false { return "Terpasang (XPC tidak merespons)" }
+            return "Terpasang"
+        case .requiresApproval:
+            return "Menunggu persetujuan"
+        case .notRegistered:
+            return "Belum terpasang (Touch ID per aksi)"
+        case .unavailable:
+            return "Tidak tersedia (SMAppService perlu notarisasi; gunakan Helper Sistem)"
+        }
+    }
+
+    private func authorizationLabel(_ auth: WiFiLocationAuthorization) -> String {
+        switch auth {
+        case .authorized: "Diizinkan"
+        case .notDetermined: "Belum diminta"
+        case .denied: "Ditolak"
+        case .restricted: "Dibatasi"
+        }
+    }
+
+    private func diagnosticRow(title: String, value: String, warning: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title)
+                .font(.caption2)
+                .foregroundStyle(.secondary)
+            Text(value)
+                .font(.caption)
+                .foregroundStyle(warning ? .orange : .primary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private var wifiSummary: String? {

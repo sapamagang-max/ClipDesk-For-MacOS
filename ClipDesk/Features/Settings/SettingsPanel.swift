@@ -158,6 +158,12 @@ struct SettingsPanel: View {
             }
             Toggle("Simpan gambar", isOn: Binding(get: { coordinator.savesImages }, set: coordinator.setSavesImages))
                 .disabled(coordinator.isCapturing)
+            if coordinator.isCapturing {
+                Text("Jeda perekaman terlebih dahulu untuk mengubah penyimpanan gambar.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             Divider()
             Text("Jalankan saat login").font(.headline)
             Text(loginDescription).foregroundStyle(.secondary)

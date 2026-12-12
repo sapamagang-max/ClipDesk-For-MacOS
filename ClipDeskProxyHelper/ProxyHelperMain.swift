@@ -206,6 +206,76 @@ final class ProxyHelperService: NSObject, NSXPCListenerDelegate, ClipDeskProxyHe
         reply(ProxyHelperResultCode.succeeded.rawValue)
     }
 
+    func switchWiFiNetwork(interfaceName: String,
+                           ssid: String,
+                           withReply reply: @escaping (Int) -> Void) {
+        let iface = interfaceName.trimmingCharacters(in: .whitespacesAndNewlines)
+        let targetSSID = ssid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard Self.isValidWiFiInterfaceName(iface), Self.isValidSSID(targetSSID) else {
+            reply(ProxyHelperWiFiResultCode.invalidRequest.rawValue)
+            return
+        }
+
+        DispatchQueue.global(qos: .userInitiated).async {
+            let result = Self.runNetworkSetupJoin(interfaceName: iface, ssid: targetSSID)
+            reply(result.rawValue)
+        }
+    }
+
+    private static func isValidWiFiInterfaceName(_ name: String) -> Bool {
+        guard name.hasPrefix("en"), name.count <= 8 else { return false }
+        let suffix = name.dropFirst(2)
+        return !suffix.isEmpty && suffix.allSatisfy(\.isASCII) && suffix.allSatisfy(\.isNumber)
+    }
+
+    private static func isValidSSID(_ ssid: String) -> Bool {
+        guard !ssid.isEmpty, ssid.utf8.count <= 64 else { return false }
+        return !ssid.unicodeScalars.contains { scalar in
+            scalar.value < 0x20 || scalar.value == 0x7F
+        }
+    }
+
+    private static func runNetworkSetupJoin(interfaceName: String, ssid: String) -> ProxyHelperWiFiResultCode {
+        let process = Process()
+        process.executableURL = URL(fileURLWithPath: "/usr/sbin/networksetup")
+        process.arguments = ["-setairportnetwork", interfaceName, ssid]
+
+        let outputPipe = Pipe()
+        process.standardOutput = outputPipe
+        process.standardError = outputPipe
+
+        let finished = DispatchSemaphore(value: 0)
+        process.terminationHandler = { _ in finished.signal() }
+
+        do {
+            try process.run()
+        } catch {
+            helperLog.error("Helper failed to launch networksetup")
+            return .failed
+        }
+
+        if finished.wait(timeout: .now() + .seconds(12)) == .timedOut {
+            process.terminate()
+            helperLog.error("Helper networksetup Wi-Fi join timed out")
+            return .failed
+        }
+
+        let data = outputPipe.fileHandleForReading.readDataToEndOfFile()
+        let output = (String(data: data, encoding: .utf8) ?? "").lowercased()
+
+        if output.contains("could not find") || output.contains("not found") {
+            return .notInRange
+        }
+        if output.contains("requires root") || output.contains("not authorized") || output.contains("privilege") {
+            return .permissionDenied
+        }
+        if process.terminationStatus != 0 || output.contains("error") || output.contains("failed to join") {
+            helperLog.error("Helper networksetup Wi-Fi join failed status=\(process.terminationStatus, privacy: .public)")
+            return .failed
+        }
+        return .succeeded
+    }
+
     private func resolveTarget(store: SCDynamicStore,
                                prefs: SCPreferences,
                                expectedLocationID: String,

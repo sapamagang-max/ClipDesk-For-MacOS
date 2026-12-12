@@ -173,9 +173,13 @@ enum ProxyHelperWriteAttempt: Equatable, Sendable {
 
 protocol ProxyHelperManaging: Sendable {
     var status: ProxyHelperStatus { get }
+    var isSystemDaemonInstalled: Bool { get }
     func register() throws
     func unregister() throws
     @MainActor func openLoginItemsSettings()
+    func ping() async -> Bool
+    func installSystemLaunchDaemon() async -> Bool
+    func uninstallSystemLaunchDaemon() async -> Bool
     func writeFlags(enable: Bool,
                     expectedLocationID: String,
                     expectedServiceID: String,
@@ -193,6 +197,14 @@ protocol ProxyHelperManaging: Sendable {
                         httpsPort: Int,
                         expectedLocationID: String,
                         expectedServiceID: String) async -> ProxyHelperResultCode?
+    func switchWiFiNetwork(interfaceName: String, ssid: String) async -> ProxyHelperWiFiOutcome
+}
+
+extension ProxyHelperManaging {
+    var isSystemDaemonInstalled: Bool { false }
+    func ping() async -> Bool { status == .enabled }
+    func installSystemLaunchDaemon() async -> Bool { false }
+    func uninstallSystemLaunchDaemon() async -> Bool { false }
 }
 
 private final class OnceReplyBox<T: Sendable>: @unchecked Sendable {
@@ -226,13 +238,22 @@ struct SystemProxyHelperManager: ProxyHelperManaging {
         SMAppService.daemon(plistName: ProxyHelperConstants.daemonPlistName)
     }
 
+    var isSystemDaemonInstalled: Bool {
+        let fm = FileManager.default
+        return fm.fileExists(atPath: ProxyHelperConstants.systemDaemonPlistPath)
+            && fm.fileExists(atPath: ProxyHelperConstants.systemHelperBinaryPath)
+    }
+
     var status: ProxyHelperStatus {
+        if isSystemDaemonInstalled {
+            return .enabled
+        }
         switch service().status {
-        case .enabled: .enabled
-        case .notRegistered: .notRegistered
-        case .requiresApproval: .requiresApproval
-        case .notFound: .unavailable
-        @unknown default: .unavailable
+        case .enabled: return .enabled
+        case .notRegistered: return .notRegistered
+        case .requiresApproval: return .requiresApproval
+        case .notFound: return .unavailable
+        @unknown default: return .unavailable
         }
     }
 
@@ -247,6 +268,102 @@ struct SystemProxyHelperManager: ProxyHelperManaging {
     @MainActor
     func openLoginItemsSettings() {
         SMAppService.openSystemSettingsLoginItems()
+    }
+
+    func ping() async -> Bool {
+        guard status == .enabled else { return false }
+        return await callHelper(fallback: false) { proxy, finish in
+            proxy.ping { ok in finish(ok) }
+        }
+    }
+
+    func installSystemLaunchDaemon() async -> Bool {
+        guard FileManager.default.isExecutableFile(atPath: ProxyHelperConstants.installedAppHelperPath) else {
+            return false
+        }
+        let plistContent = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>Label</key>
+            <string>\(ProxyHelperConstants.machServiceName)</string>
+            <key>ProgramArguments</key>
+            <array>
+                <string>\(ProxyHelperConstants.systemHelperBinaryPath)</string>
+            </array>
+            <key>MachServices</key>
+            <dict>
+                <key>\(ProxyHelperConstants.machServiceName)</key>
+                <true/>
+            </dict>
+        </dict>
+        </plist>
+        """
+        let tempPlist = FileManager.default.temporaryDirectory
+            .appendingPathComponent("clipdesk-helper-\(UUID().uuidString).plist")
+        do {
+            try plistContent.write(to: tempPlist, atomically: true, encoding: .utf8)
+        } catch {
+            return false
+        }
+        defer { try? FileManager.default.removeItem(at: tempPlist) }
+
+        let command = [
+            "/usr/bin/codesign --verify --strict '\(ProxyHelperConstants.installedAppHelperPath)'",
+            "/bin/mkdir -p /Library/PrivilegedHelperTools",
+            "/usr/sbin/chown root:wheel /Library/PrivilegedHelperTools",
+            "/bin/chmod 755 /Library/PrivilegedHelperTools",
+            "/bin/cp -f '\(ProxyHelperConstants.installedAppHelperPath)' '\(ProxyHelperConstants.systemHelperBinaryPath)'",
+            "/usr/sbin/chown root:wheel '\(ProxyHelperConstants.systemHelperBinaryPath)'",
+            "/bin/chmod 755 '\(ProxyHelperConstants.systemHelperBinaryPath)'",
+            "/bin/cp -f '\(tempPlist.path)' '\(ProxyHelperConstants.systemDaemonPlistPath)'",
+            "/usr/sbin/chown root:wheel '\(ProxyHelperConstants.systemDaemonPlistPath)'",
+            "/bin/chmod 644 '\(ProxyHelperConstants.systemDaemonPlistPath)'",
+            "(/bin/launchctl bootout system/\(ProxyHelperConstants.machServiceName) >/dev/null 2>&1 || true)",
+            "/bin/launchctl bootstrap system '\(ProxyHelperConstants.systemDaemonPlistPath)'"
+        ].joined(separator: " && ")
+
+        let ok = await runAdminShellScript(command)
+        guard ok else { return false }
+        for _ in 0..<6 {
+            if await ping() { return true }
+            try? await Task.sleep(for: .milliseconds(150))
+        }
+        return isSystemDaemonInstalled
+    }
+
+    func uninstallSystemLaunchDaemon() async -> Bool {
+        let command = [
+            "(/bin/launchctl bootout system/\(ProxyHelperConstants.machServiceName) >/dev/null 2>&1 || true)",
+            "/bin/rm -f '\(ProxyHelperConstants.systemDaemonPlistPath)' '\(ProxyHelperConstants.systemHelperBinaryPath)'"
+        ].joined(separator: " && ")
+        return await runAdminShellScript(command)
+    }
+
+    private func runAdminShellScript(_ shellCommand: String) async -> Bool {
+        let escaped = shellCommand
+            .replacingOccurrences(of: "\\", with: "\\\\")
+            .replacingOccurrences(of: "\"", with: "\\\"")
+        let script = "do shell script \"\(escaped)\" with administrator privileges"
+        return await withCheckedContinuation { continuation in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let process = Process()
+                process.executableURL = URL(fileURLWithPath: "/usr/bin/osascript")
+                process.arguments = ["-e", script]
+                let pipe = Pipe()
+                process.standardOutput = pipe
+                process.standardError = pipe
+                do {
+                    try process.run()
+                    process.waitUntilExit()
+                    continuation.resume(returning: process.terminationStatus == 0)
+                } catch {
+                    proxyLog.error("osascript admin launch failed")
+                    continuation.resume(returning: false)
+                }
+            }
+        }
     }
 
     func writeFlags(enable: Bool,
@@ -314,6 +431,21 @@ struct SystemProxyHelperManager: ProxyHelperManaging {
                                     expectedLocationID: expectedLocationID,
                                     expectedServiceID: expectedServiceID) { raw in
                 finish(ProxyHelperResultCode(rawValue: raw))
+            }
+        }
+    }
+
+    func switchWiFiNetwork(interfaceName: String, ssid: String) async -> ProxyHelperWiFiOutcome {
+        guard status == .enabled else { return .unavailable }
+        return await callHelper(fallback: .unavailable) { proxy, finish in
+            proxy.switchWiFiNetwork(interfaceName: interfaceName, ssid: ssid) { raw in
+                switch ProxyHelperWiFiResultCode(rawValue: raw) {
+                case .succeeded: finish(.succeeded)
+                case .notInRange: finish(.notInRange)
+                case .permissionDenied: finish(.permissionDenied)
+                case .failed, .invalidRequest: finish(.failed)
+                case .none: finish(.unavailable)
+                }
             }
         }
     }
@@ -442,6 +574,7 @@ private struct PassiveHelperManager: ProxyHelperManaging {
                               previousProtocolEnabled: Bool) async -> Bool { false }
     func writeEndpoints(httpHost: String, httpPort: Int, httpsHost: String, httpsPort: Int,
                         expectedLocationID: String, expectedServiceID: String) async -> ProxyHelperResultCode? { nil }
+    func switchWiFiNetwork(interfaceName: String, ssid: String) async -> ProxyHelperWiFiOutcome { .unavailable }
 }
 
 enum SystemProxyReader {
@@ -952,7 +1085,11 @@ final class ProxySwitcher {
 
     private static let enabledKey = "proxySwitcher.showStatus"
     private static let officeSSIDKey = "proxySwitcher.officeSSID"
+    private static let guestSSIDKey = "proxySwitcher.guestSSID"
+    private static let autoSwitchWiFiKey = "proxySwitcher.autoSwitchWiFi"
+    private static let didAttemptAutoHelperKey = "proxySwitcher.didAttemptAutoHelper"
     static let defaultOfficeSSID = "SAT_WIFI"
+    static let defaultGuestSSID = "SAT Guest"
 
     private let defaults: UserDefaults
     private let backend: any ProxyBackend
@@ -967,6 +1104,8 @@ final class ProxySwitcher {
 
     private(set) var enabled: Bool { didSet { statusDidChange?() } }
     private(set) var officeSSID: String { didSet { statusDidChange?() } }
+    private(set) var guestSSID: String { didSet { statusDidChange?() } }
+    private(set) var autoSwitchWiFi: Bool { didSet { statusDidChange?() } }
     private(set) var status = ProxyStatus.unknown { didSet { statusDidChange?() } }
     private(set) var serviceName: String?
     private(set) var httpEndpoint: ProxyEndpoint?
@@ -975,10 +1114,16 @@ final class ProxySwitcher {
     private(set) var notice: ProxyNotice?
     private(set) var wifiSnapshot = WiFiSnapshot() { didSet { statusDidChange?() } }
     private(set) var wifiConnectMessage: String?
+    private(set) var isSwitchingWiFi = false { didSet { statusDidChange?() } }
     private(set) var helperStatus: ProxyHelperStatus
     private(set) var helperMessage: String?
+    private(set) var helperReachable: Bool?
+    private(set) var isInstallingHelper = false
+    private(set) var wifiDiagnostics: WiFiDiagnosticReport?
+    private(set) var isRunningDiagnostics = false
 
-    var isBusy: Bool { status == .updating || status == .applying }
+    var isSystemHelperInstalled: Bool { helperManager.isSystemDaemonInstalled }
+    var isBusy: Bool { status == .updating || status == .applying || isSwitchingWiFi || isInstallingHelper }
     var hasCompleteWorkEndpoints: Bool { lastSnapshot.hasCompleteWorkEndpoints }
     var isWorkModeActive: Bool { status == .enabled }
 
@@ -998,18 +1143,26 @@ final class ProxySwitcher {
 
     init(defaults: UserDefaults,
          backend: any ProxyBackend = SystemProxyBackend(),
-         wifiBackend: any WiFiContextBackend = SystemWiFiContextBackend(),
+         wifiBackend: (any WiFiContextBackend)? = nil,
          helperManager: any ProxyHelperManaging = SystemProxyHelperManager(),
          openSystemSettings: @escaping @MainActor () -> Bool = { false }) {
         self.defaults = defaults
         self.backend = backend
-        self.wifiBackend = wifiBackend
+        self.wifiBackend = wifiBackend ?? SystemWiFiContextBackend(helperSwitch: { interfaceName, ssid in
+            await helperManager.switchWiFiNetwork(interfaceName: interfaceName, ssid: ssid)
+        })
         self.helperManager = helperManager
         self.openSystemSettings = openSystemSettings
         enabled = defaults.object(forKey: Self.enabledKey) as? Bool
             ?? defaults.bool(forKey: "networkSwitcher.enabled")
         let storedSSID = defaults.string(forKey: Self.officeSSIDKey)?.trimmingCharacters(in: .whitespacesAndNewlines)
         officeSSID = (storedSSID?.isEmpty == false) ? storedSSID! : Self.defaultOfficeSSID
+        if let storedGuest = defaults.string(forKey: Self.guestSSIDKey) {
+            guestSSID = storedGuest.trimmingCharacters(in: .whitespacesAndNewlines)
+        } else {
+            guestSSID = Self.defaultGuestSSID
+        }
+        autoSwitchWiFi = defaults.object(forKey: Self.autoSwitchWiFiKey) as? Bool ?? true
         helperStatus = helperManager.status
     }
 
@@ -1042,8 +1195,22 @@ final class ProxySwitcher {
         wifiConnectMessage = nil
     }
 
+    func setGuestSSID(_ value: String) {
+        let trimmed = value.trimmingCharacters(in: .whitespacesAndNewlines)
+        guestSSID = trimmed
+        defaults.set(trimmed, forKey: Self.guestSSIDKey)
+        wifiConnectMessage = nil
+    }
+
+    func setAutoSwitchWiFi(_ enabled: Bool) {
+        autoSwitchWiFi = enabled
+        defaults.set(enabled, forKey: Self.autoSwitchWiFiKey)
+        wifiConnectMessage = nil
+    }
+
     func startMonitoringIfNeeded() {
         guard enabled else { return }
+        attemptAutoRegisterHelperIfInstalled()
         wifiBackend.startMonitoring { [weak self] in
             Task { @MainActor [weak self] in
                 guard let self, self.enabled else { return }
@@ -1055,6 +1222,20 @@ final class ProxySwitcher {
                 }
             }
         }
+    }
+
+    private func attemptAutoRegisterHelperIfInstalled() {
+        guard Bundle.main.bundleURL.path.hasPrefix("/Applications/"),
+              helperManager.status == .notRegistered,
+              !defaults.bool(forKey: Self.didAttemptAutoHelperKey) else { return }
+        defaults.set(true, forKey: Self.didAttemptAutoHelperKey)
+        do {
+            try helperManager.register()
+        } catch {
+            let ns = error as NSError
+            proxyLog.info("Auto-register helper returned domain=\(ns.domain, privacy: .public) code=\(ns.code, privacy: .public)")
+        }
+        helperStatus = helperManager.status
     }
 
     func stopMonitoring() {
@@ -1079,20 +1260,89 @@ final class ProxySwitcher {
         } else {
             applySnapshot(snapshot)
             wifiSnapshot = wifi
+            if helperStatus == .enabled {
+                helperReachable = await helperManager.ping()
+            } else {
+                helperReachable = false
+            }
         }
     }
 
     func refreshHelperStatus() {
         helperStatus = helperManager.status
+        Task { [weak self] in
+            guard let self else { return }
+            self.helperReachable = self.helperStatus == .enabled ? await self.helperManager.ping() : false
+        }
+    }
+
+    func installSystemHelper() async {
+        guard !isInstallingHelper else { return }
+        helperMessage = nil
+        isInstallingHelper = true
+        defer { isInstallingHelper = false }
+
+        let installed = await helperManager.installSystemLaunchDaemon()
+        helperStatus = helperManager.status
+        if installed {
+            helperReachable = await helperManager.ping()
+            helperMessage = helperReachable == true
+                ? "Helper sistem aktif (XPC OK). Mode Kerja kini berjalan tanpa sidik jari berulang."
+                : "Helper terpasang di /Library/LaunchDaemons. Klik 'Periksa Diagnostik' atau restart ClipDesk bila perlu."
+        } else if !FileManager.default.isExecutableFile(atPath: ProxyHelperConstants.installedAppHelperPath) {
+            helperMessage = "Pastikan ClipDesk.app sudah dipasang di /Applications/ClipDesk.app terlebih dahulu."
+        } else {
+            helperMessage = "Pemasangan helper dibatalkan atau gagal. Anda juga bisa memasangnya lewat Terminal: sudo scripts/install-proxy-helper.sh"
+        }
+    }
+
+    func uninstallSystemHelper() async {
+        guard !isInstallingHelper else { return }
+        helperMessage = nil
+        isInstallingHelper = true
+        defer { isInstallingHelper = false }
+
+        let removed = await helperManager.uninstallSystemLaunchDaemon()
+        helperStatus = helperManager.status
+        helperReachable = false
+        helperMessage = removed
+            ? "Helper sistem dihapus. Mode Kerja kembali memakai Touch ID macOS."
+            : "Penghapusan helper dibatalkan atau gagal."
+    }
+
+    func runDiagnostics() async {
+        guard !isRunningDiagnostics else { return }
+        isRunningDiagnostics = true
+        defer { isRunningDiagnostics = false }
+
+        helperStatus = helperManager.status
+        async let pingResult = helperStatus == .enabled ? helperManager.ping() : false
+        async let wifiReport = wifiBackend.diagnose(targetSSID: officeSSID)
+        async let proxyRead = backend.readSnapshot()
+        let (reachable, report, snapshot) = await (pingResult, wifiReport, proxyRead)
+        helperReachable = reachable
+        wifiDiagnostics = report
+        if !isBusy {
+            applySnapshot(snapshot)
+            wifiSnapshot = WiFiSnapshot(
+                authorization: report.authorization,
+                ssid: report.currentSSID,
+                powerOn: report.powerOn,
+                interfaceName: report.interfaceName
+            )
+        }
     }
 
     func enableBackgroundHelper() {
         helperMessage = nil
+        var registrationError: NSError?
         do {
             try helperManager.register()
         } catch {
             // SMAppService.daemon throws Operation not permitted when awaiting System Settings toggle.
-            proxyLog.info("Helper register returned: \(error.localizedDescription, privacy: .public)")
+            let ns = error as NSError
+            registrationError = ns
+            proxyLog.info("Helper register returned domain=\(ns.domain, privacy: .public) code=\(ns.code, privacy: .public)")
         }
         helperStatus = helperManager.status
         switch helperStatus {
@@ -1102,7 +1352,11 @@ final class ProxySwitcher {
             helperMessage = "Izinkan ClipDesk di Pengaturan Sistem → Umum → Item Masuk & Ekstensi."
             helperManager.openLoginItemsSettings()
         case .notRegistered, .unavailable:
-            helperMessage = "Helper belum tersedia dari lokasi build ini; ClipDesk memakai Touch ID macOS. Untuk mode tanpa sidik jari berulang, pindahkan ClipDesk.app ke /Applications."
+            if let registrationError {
+                helperMessage = "Helper tidak dapat didaftarkan oleh macOS (kode \(registrationError.code)). Apple mewajibkan notarisasi untuk LaunchDaemon di luar debug; ClipDesk memakai Touch ID macOS."
+            } else {
+                helperMessage = "Helper belum tersedia dari lokasi build ini; ClipDesk memakai Touch ID macOS. Pastikan aplikasi dijalankan dari /Applications/ClipDesk.app."
+            }
         }
     }
 
@@ -1133,9 +1387,19 @@ final class ProxySwitcher {
     }
 
     func connectToOfficeWiFi() async {
+        guard !isBusy else { return }
         wifiConnectMessage = nil
+        isSwitchingWiFi = true
+        monitorRefreshTask?.cancel()
+        monitorRefreshTask = nil
+        defer { isSwitchingWiFi = false }
+
         let outcome = await wifiBackend.connectToNetwork(ssid: officeSSID)
         wifiSnapshot = await wifiBackend.readSnapshot()
+        let settledProxy = await backend.readSnapshot()
+        if enabled, settledProxy.flags != nil {
+            applySnapshot(settledProxy)
+        }
         switch outcome {
         case .alreadyConnected:
             wifiConnectMessage = "Sudah terhubung ke \(officeSSID)."
@@ -1147,8 +1411,13 @@ final class ProxySwitcher {
             wifiConnectMessage = "Wi-Fi sedang nonaktif."
         case .notInRange(let ssid):
             wifiConnectMessage = "Wi-Fi \(ssid) tidak berada dalam jangkauan saat ini."
+        case .keychainAccessRequired(let ssid):
+            wifiConnectMessage = "Izinkan akses Keychain ('Always Allow') untuk \(ssid) agar ClipDesk bisa berpindah otomatis."
+        case .associationFailed(let ssid, let code):
+            let suffix = code.map { " (kode \($0))" } ?? ""
+            wifiConnectMessage = "Gagal menyambungkan ke \(ssid)\(suffix). Pilih \(ssid) 1x dari menu Wi-Fi macOS."
         case .requiresSystemWiFiSelection(let ssid):
-            wifiConnectMessage = "\(ssid) terdeteksi. Pilih \(ssid) dari menu Wi-Fi macOS jika kredensial diminta."
+            wifiConnectMessage = "\(ssid) terdeteksi. Pilih \(ssid) dari menu Wi-Fi macOS jika kredensial belum tersedia."
         }
     }
 
@@ -1158,6 +1427,8 @@ final class ProxySwitcher {
         wifiConnectMessage = nil
         status = .applying
         readGeneration = UUID()
+        monitorRefreshTask?.cancel()
+        monitorRefreshTask = nil
 
         let baseline: ProxySnapshot
         if lastSnapshot.flags != nil, lastSnapshot.serviceID != nil {
@@ -1181,7 +1452,66 @@ final class ProxySwitcher {
         let outcome = await backend.writeWorkMode(enable, expected: baseline)
         guard enabled else { return }
         handleWriteOutcome(outcome, baseline: baseline)
+        if case .succeeded = outcome {
+            isSwitchingWiFi = true
+            defer { isSwitchingWiFi = false }
+            await switchWiFiForWorkMode(enable)
+            let settled = await backend.readSnapshot()
+            if enabled, settled.flags != nil {
+                applySnapshot(settled)
+            }
+        }
         wifiSnapshot = await wifiBackend.readSnapshot()
+    }
+
+    private func switchWiFiForWorkMode(_ enable: Bool) async {
+        guard autoSwitchWiFi else { return }
+        if enable {
+            let target = officeSSID.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !target.isEmpty else { return }
+            let result = await wifiBackend.connectToNetwork(ssid: target)
+            switch result {
+            case .connected:
+                wifiConnectMessage = "Mode Kerja aktif & tersambung ke \(target)."
+            case .alreadyConnected:
+                wifiConnectMessage = nil
+            case .locationRequired:
+                wifiConnectMessage = "Mode Kerja aktif · izinkan Lokasi di Pengaturan Sistem → Privasi & Keamanan → Layanan Lokasi agar pindah ke \(target) berjalan."
+            case .wifiPoweredOff:
+                wifiConnectMessage = "Wi-Fi sedang nonaktif."
+            case .notInRange(let ssid):
+                wifiConnectMessage = "Mode Kerja aktif · Wi-Fi \(ssid) tidak berada dalam jangkauan."
+            case .keychainAccessRequired(let ssid):
+                wifiConnectMessage = "Mode Kerja aktif · izinkan akses Keychain ('Always Allow') untuk \(ssid) atau pilih dari menu Wi-Fi."
+            case .associationFailed(let ssid, let code):
+                let suffix = code.map { " (kode \($0))" } ?? ""
+                wifiConnectMessage = "Mode Kerja aktif, tetapi gagal pindah ke \(ssid)\(suffix)."
+            case .requiresSystemWiFiSelection(let ssid):
+                wifiConnectMessage = "Mode Kerja aktif · pilih \(ssid) di menu Wi-Fi macOS jika kredensial diminta."
+            }
+            return
+        }
+
+        let guest = guestSSID.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !guest.isEmpty else { return }
+        let currentWiFi = await wifiBackend.readSnapshot()
+        if currentWiFi.authorization == .authorized, currentWiFi.ssid != officeSSID {
+            return
+        }
+        let result = await wifiBackend.connectToNetwork(ssid: guest)
+        switch result {
+        case .connected:
+            wifiConnectMessage = "Mode Santai aktif & tersambung ke \(guest)."
+        case .keychainAccessRequired(let ssid):
+            wifiConnectMessage = "Izinkan akses Keychain ('Always Allow') untuk \(ssid) agar kembali otomatis."
+        case .associationFailed(let ssid, let code):
+            let suffix = code.map { " (kode \($0))" } ?? ""
+            wifiConnectMessage = "Mode Santai aktif, tetapi gagal pindah ke \(ssid)\(suffix)."
+        case .requiresSystemWiFiSelection(let ssid):
+            wifiConnectMessage = "Pilih \(ssid) di menu Wi-Fi macOS jika kredensial diminta."
+        case .alreadyConnected, .notInRange, .locationRequired, .wifiPoweredOff:
+            break
+        }
     }
 
     func updateEndpoints(httpHost: String, httpPort: Int, httpsHost: String, httpsPort: Int) async -> Bool {

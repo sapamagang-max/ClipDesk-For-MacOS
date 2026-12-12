@@ -210,6 +210,16 @@ struct WorkspacePanel: View {
                 focusListSoon()
             }
         }
+        .onChange(of: filter) { _, _ in
+            if !isSearchActive && edit == nil && preview == nil {
+                focusListSoon()
+            }
+        }
+        .onChange(of: scope) { _, _ in
+            if !isSearchActive && edit == nil && preview == nil {
+                focusListSoon()
+            }
+        }
         .onChange(of: edit?.dirty) { _, dirty in coordinator.workspaceHasUnsavedChanges = dirty == true }
         .onDisappear {
             coordinator.workspaceHasUnsavedChanges = false
@@ -594,6 +604,7 @@ struct WorkspacePanel: View {
         .onHover { inside in
             hoveredID = inside ? id : (hoveredID == id ? nil : hoveredID)
         }
+        .contextMenu(menuItems: menu)
         .animation(reduceMotion ? nil : .spring(response: 0.20, dampingFraction: 0.82), value: isSelected)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: isHovered)
     }

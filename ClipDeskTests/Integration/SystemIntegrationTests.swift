@@ -601,7 +601,12 @@ final class ProxySwitcherTests: XCTestCase {
                                     httpEndpoint: http, httpsEndpoint: https)
 
         let backend = MockProxyWriteBackend(snapshot: incompleteOff)
-        let switcher = ProxySwitcher(defaults: defaults, backend: backend)
+        let switcher = ProxySwitcher(
+            defaults: defaults,
+            backend: backend,
+            wifiBackend: MockWiFiContextBackend(),
+            helperManager: MockProxyHelperManager()
+        )
         switcher.setEnabled(true)
         await switcher.refresh()
         XCTAssertEqual(switcher.status, .disabled)
@@ -842,6 +847,136 @@ final class ProxySwitcherTests: XCTestCase {
         XCTAssertTrue(saved)
         XCTAssertTrue(switcher.hasCompleteWorkEndpoints)
     }
+
+    func testWorkModeAutomaticallySwitchesBetweenOfficeAndGuestWiFi() async throws {
+        let name = "clipdesk.test.proxy-wifi-autoswitch." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+
+        let http = ProxyEndpoint(host: "proxy.example.invalid", port: 8080)
+        let https = ProxyEndpoint(host: "proxy.example.invalid", port: 8443)
+        let readyOff = ProxySnapshot(locationID: "loc-1", serviceID: "svc-1", serviceName: "Wi-Fi",
+                                     flags: ProxyFlags(http: false, https: false),
+                                     httpEndpoint: http, httpsEndpoint: https)
+        let readyOn = ProxySnapshot(locationID: "loc-1", serviceID: "svc-1", serviceName: "Wi-Fi",
+                                    flags: ProxyFlags(http: true, https: true),
+                                    httpEndpoint: http, httpsEndpoint: https)
+
+        let backend = MockProxyWriteBackend(snapshot: readyOff)
+        let wifi = MockWiFiContextBackend()
+        wifi.setState(authorization: .authorized, ssid: "SAT Guest", available: ["SAT Guest", "SAT_WIFI"])
+        let helper = MockProxyHelperManager()
+        let switcher = ProxySwitcher(defaults: defaults, backend: backend, wifiBackend: wifi, helperManager: helper)
+        switcher.setEnabled(true)
+        await switcher.refresh()
+
+        XCTAssertEqual(switcher.officeSSID, "SAT_WIFI")
+        XCTAssertEqual(switcher.guestSSID, "SAT Guest")
+        XCTAssertTrue(switcher.autoSwitchWiFi)
+        XCTAssertEqual(switcher.officeWiFiStatus, .externalNormal(ssid: "SAT Guest"))
+
+        // Mode Kerja ON: switches to SAT_WIFI and enables HTTP/HTTPS proxy.
+        await backend.setNextOutcome(.succeeded(readyOn))
+        await switcher.setWorkMode(true)
+        XCTAssertEqual(switcher.status, .enabled)
+        XCTAssertEqual(wifi.connectAttempts, ["SAT_WIFI"])
+        XCTAssertEqual(switcher.wifiSnapshot.ssid, "SAT_WIFI")
+        XCTAssertEqual(switcher.officeWiFiStatus, .alignedOffice(ssid: "SAT_WIFI"))
+
+        // Mode Kerja OFF: switches back to SAT Guest and disables proxy.
+        await backend.setNextOutcome(.succeeded(readyOff))
+        await switcher.setWorkMode(false)
+        XCTAssertEqual(switcher.status, .disabled)
+        XCTAssertEqual(wifi.connectAttempts, ["SAT_WIFI", "SAT Guest"])
+        XCTAssertEqual(switcher.wifiSnapshot.ssid, "SAT Guest")
+        XCTAssertEqual(switcher.officeWiFiStatus, .externalNormal(ssid: "SAT Guest"))
+
+        // Disabling auto-switch keeps Wi-Fi untouched on subsequent toggles.
+        switcher.setAutoSwitchWiFi(false)
+        await backend.setNextOutcome(.succeeded(readyOn))
+        await switcher.setWorkMode(true)
+        XCTAssertEqual(wifi.connectAttempts, ["SAT_WIFI", "SAT Guest"])
+
+        // Off-site on KOST_WIFI stays untouched when turning Mode Kerja OFF.
+        switcher.setAutoSwitchWiFi(true)
+        wifi.setState(authorization: .authorized, ssid: "KOST_WIFI", available: ["KOST_WIFI"])
+        await backend.setNextOutcome(.succeeded(readyOff))
+        await switcher.setWorkMode(false)
+        XCTAssertEqual(wifi.connectAttempts, ["SAT_WIFI", "SAT Guest"])
+        XCTAssertNil(switcher.wifiConnectMessage)
+    }
+
+    func testWorkModeHandlesKeychainAccessRequiredAndAssociationFailure() async throws {
+        let name = "clipdesk.test.proxy-wifi-failures." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+
+        let http = ProxyEndpoint(host: "proxy.example.invalid", port: 8080)
+        let https = ProxyEndpoint(host: "proxy.example.invalid", port: 8443)
+        let readyOff = ProxySnapshot(locationID: "loc-1", serviceID: "svc-1", serviceName: "Wi-Fi",
+                                     flags: ProxyFlags(http: false, https: false),
+                                     httpEndpoint: http, httpsEndpoint: https)
+        let readyOn = ProxySnapshot(locationID: "loc-1", serviceID: "svc-1", serviceName: "Wi-Fi",
+                                    flags: ProxyFlags(http: true, https: true),
+                                    httpEndpoint: http, httpsEndpoint: https)
+
+        let backend = MockProxyWriteBackend(snapshot: readyOff)
+        let wifi = MockWiFiContextBackend()
+        wifi.setState(authorization: .authorized, ssid: "SAT Guest", available: ["SAT Guest", "SAT_WIFI"])
+        let switcher = ProxySwitcher(defaults: defaults, backend: backend, wifiBackend: wifi, helperManager: MockProxyHelperManager())
+        switcher.setEnabled(true)
+        await switcher.refresh()
+
+        wifi.setNextConnectOutcome(.keychainAccessRequired("SAT_WIFI"))
+        await backend.setNextOutcome(.succeeded(readyOn))
+        await switcher.setWorkMode(true)
+        XCTAssertEqual(switcher.status, .enabled)
+        XCTAssertEqual(switcher.wifiSnapshot.ssid, "SAT Guest")
+        XCTAssertEqual(switcher.wifiConnectMessage?.contains("Always Allow"), true)
+
+        wifi.setNextConnectOutcome(.associationFailed("SAT_WIFI", code: -3906))
+        await switcher.connectToOfficeWiFi()
+        XCTAssertEqual(switcher.wifiConnectMessage?.contains("-3906"), true)
+
+        wifi.setNextConnectOutcome(.locationRequired)
+        await backend.setNextOutcome(.succeeded(readyOn))
+        await switcher.setWorkMode(true)
+        XCTAssertEqual(switcher.wifiConnectMessage?.contains("Layanan Lokasi"), true)
+    }
+
+    func testSystemHelperInstallUninstallAndDiagnostics() async throws {
+        let name = "clipdesk.test.proxy-system-helper-diag." + UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: name))
+        defer { defaults.removePersistentDomain(forName: name) }
+
+        let http = ProxyEndpoint(host: "proxy.example.invalid", port: 8080)
+        let https = ProxyEndpoint(host: "proxy.example.invalid", port: 8443)
+        let readyOff = ProxySnapshot(locationID: "loc-1", serviceID: "svc-1", serviceName: "Wi-Fi",
+                                     flags: ProxyFlags(http: false, https: false),
+                                     httpEndpoint: http, httpsEndpoint: https)
+
+        let backend = MockProxyWriteBackend(snapshot: readyOff)
+        let wifi = MockWiFiContextBackend()
+        wifi.setState(authorization: .authorized, ssid: "SAT Guest", available: ["SAT Guest", "SAT_WIFI"])
+        let helper = MockProxyHelperManager()
+        let switcher = ProxySwitcher(defaults: defaults, backend: backend, wifiBackend: wifi, helperManager: helper)
+        switcher.setEnabled(true)
+
+        await switcher.installSystemHelper()
+        XCTAssertEqual(switcher.helperStatus, .enabled)
+        XCTAssertTrue(switcher.isSystemHelperInstalled)
+        XCTAssertEqual(switcher.helperReachable, true)
+
+        await switcher.runDiagnostics()
+        XCTAssertEqual(switcher.wifiDiagnostics?.targetSSID, "SAT_WIFI")
+        XCTAssertEqual(switcher.wifiDiagnostics?.currentSSID, "SAT Guest")
+        XCTAssertEqual(switcher.wifiDiagnostics?.targetDetected, true)
+
+        await switcher.uninstallSystemHelper()
+        XCTAssertEqual(switcher.helperStatus, .notRegistered)
+        XCTAssertFalse(switcher.isSystemHelperInstalled)
+        XCTAssertEqual(switcher.helperReachable, false)
+    }
 }
 
 private actor ProxyReadFixture {
@@ -924,6 +1059,25 @@ private final class MockWiFiContextBackend: WiFiContextBackend, @unchecked Senda
     private let lock = NSLock()
     private var authorization: WiFiLocationAuthorization = .notDetermined
     private var ssid: String? = "KOST_WIFI"
+    private var availableNetworks: Set<String> = []
+    private var recordedConnectAttempts: [String] = []
+    private var forcedOutcome: WiFiConnectOutcome?
+
+    var connectAttempts: [String] {
+        lock.withLock { recordedConnectAttempts }
+    }
+
+    func setNextConnectOutcome(_ outcome: WiFiConnectOutcome?) {
+        lock.withLock { forcedOutcome = outcome }
+    }
+
+    func setState(authorization: WiFiLocationAuthorization, ssid: String?, available: Set<String>) {
+        lock.withLock {
+            self.authorization = authorization
+            self.ssid = ssid
+            self.availableNetworks = available
+        }
+    }
 
     func readSnapshot() async -> WiFiSnapshot {
         lock.withLock {
@@ -943,8 +1097,35 @@ private final class MockWiFiContextBackend: WiFiContextBackend, @unchecked Senda
     }
 
     func connectToNetwork(ssid: String) async -> WiFiConnectOutcome {
-        let current = lock.withLock { self.ssid }
-        return current == ssid ? .alreadyConnected : .notInRange(ssid)
+        lock.withLock {
+            recordedConnectAttempts.append(ssid)
+            if let forced = forcedOutcome {
+                forcedOutcome = nil
+                return forced
+            }
+            if self.ssid == ssid { return .alreadyConnected }
+            if availableNetworks.contains(ssid) {
+                self.ssid = ssid
+                return .connected
+            }
+            return .notInRange(ssid)
+        }
+    }
+
+    func diagnose(targetSSID: String) async -> WiFiDiagnosticReport {
+        lock.withLock {
+            WiFiDiagnosticReport(
+                locationServicesEnabled: true,
+                authorization: authorization,
+                interfaceName: "en0",
+                powerOn: true,
+                currentSSID: authorization == .authorized ? ssid : nil,
+                targetSSID: targetSSID,
+                targetDetected: availableNetworks.contains(targetSSID),
+                targetSecurityLabel: availableNetworks.contains(targetSSID) ? "WPA2/WPA3 Enterprise (802.1X)" : nil,
+                hasSavedEAPMetadata: availableNetworks.contains(targetSSID)
+            )
+        }
     }
 
     func startMonitoring(onChange: @escaping @Sendable () -> Void) {}
@@ -955,6 +1136,11 @@ private final class MockProxyHelperManager: ProxyHelperManaging, @unchecked Send
     private let lock = NSLock()
     private var _status: ProxyHelperStatus = .notRegistered
     private var _openedLoginItems = false
+    private var _systemDaemonInstalled = false
+
+    var isSystemDaemonInstalled: Bool {
+        lock.withLock { _systemDaemonInstalled }
+    }
 
     var status: ProxyHelperStatus {
         lock.lock()
@@ -972,6 +1158,26 @@ private final class MockProxyHelperManager: ProxyHelperManaging, @unchecked Send
         lock.lock()
         _status = value
         lock.unlock()
+    }
+
+    func ping() async -> Bool {
+        status == .enabled
+    }
+
+    func installSystemLaunchDaemon() async -> Bool {
+        lock.withLock {
+            _systemDaemonInstalled = true
+            _status = .enabled
+            return true
+        }
+    }
+
+    func uninstallSystemLaunchDaemon() async -> Bool {
+        lock.withLock {
+            _systemDaemonInstalled = false
+            _status = .notRegistered
+            return true
+        }
     }
 
     func register() throws {
@@ -1001,4 +1207,5 @@ private final class MockProxyHelperManager: ProxyHelperManaging, @unchecked Send
                               previousProtocolEnabled: Bool) async -> Bool { false }
     func writeEndpoints(httpHost: String, httpPort: Int, httpsHost: String, httpsPort: Int,
                         expectedLocationID: String, expectedServiceID: String) async -> ProxyHelperResultCode? { nil }
+    func switchWiFiNetwork(interfaceName: String, ssid: String) async -> ProxyHelperWiFiOutcome { .unavailable }
 }

@@ -626,3 +626,64 @@ Penyelesaian peningkatan navigasi keyboard, pratinjau cepat, kehalusan animasi, 
   - `codesign --verify --strict --deep --verbose=2` lulus untuk `.build/ProxyWriteDerivedData/Build/Products/Release/ClipDesk.app` maupun `/Applications/ClipDesk.app` (mencakup embedded `ClipDeskProxyHelper`, `get-task-allow=false`, tim `K24Y8VJ2X8`).
   - Bundel terpasang di `/Applications/ClipDesk.app` dan arsip distribusi lokal tersimpan di `.build/ClipDesk-0.1.0-Release.zip`.
 - **Belum terverifikasi langsung:** Uji interaksi visual langsung (kehalusan animasi jendela Mode Penuh, pratinjau Spasi, dan navigasi grid 2D pada aplikasi terpasang), persetujuan 1x `ClipDeskProxyHelper` di Pengaturan Sistem → Login Items, serta uji Wi-Fi `SAT_WIFI` di jaringan kantor.
+
+## 2026-12-09 · Perpindahan Wi-Fi otomatis SAT Guest ↔ SAT_WIFI saat Mode Kerja ON/OFF · PARTIAL
+
+Menambahkan perpindahan jaringan Wi-Fi otomatis ke `SAT_WIFI` saat Mode Kerja diaktifkan dan kembali ke `SAT Guest` saat Mode Kerja dimatikan (bila sedang terhubung/berada dalam jangkauan Wi-Fi kantor), tanpa menyimpan atau mencatat kata sandi dan tanpa mengganggu Wi-Fi di luar kantor:
+
+- **Diagnosis & Perbaikan 802.1X Enterprise (`WiFiContext.swift`)**:
+  - Inspeksi langsung pada lingkungan kantor menunjukkan baik `SAT_WIFI` maupun `SAT Guest` memakai autentikasi **WPA2 Enterprise (802.1X)** dengan item kredensial tersimpan di User Keychain (`com.apple.network.eap.user.item.wlan.ssid.<SSID>`). Memanggil `networksetup -setairportnetwork` gagal pada jaringan 802.1X dan sempat menjatuhkan koneksi Wi-Fi aktif.
+  - Mengganti pemindaian agar memakai `CWInterface.scanForNetworks(withName: nil, includeHidden: false)` dengan pengurutan RSSI terkuat (dengan fallback `withName:includeHidden:true`), lalu memisahkan jalur berdasarkan tipe keamanan:
+    - Jaringan **Enterprise (802.1X)** tidak pernah dikirim ke `networksetup`; asosiasi memakai API publik `CWInterface.associate(toEnterpriseNetwork:identity:username:password:)` dengan pembacaan ephemereal `CWKeychainCopyWiFiEAPIdentity` / `CWKeychainFindWiFiEAPUsernameAndPassword` (fallback `SecItemCopyMatching` untuk service `com.apple.network.eap.user.item.wlan.ssid.<SSID>`) secara lokal dalam memori saja.
+    - Jaringan **Open** / **Personal (PSK)** tetap memakai CoreWLAN (`CWKeychainFindWiFiPassword`) dengan fallback helper/`networksetup`.
+- **`ClipDeskProxyHelper` (`ProxyHelperProtocol.swift`, `ProxyHelperMain.swift`) & `ProxySwitcher.swift`**:
+  - Menambah metode XPC tervalidasi `switchWiFiNetwork(interfaceName:ssid:)` untuk jalur Personal/non-Enterprise, state `isSwitchingWiFi` pada `ProxySwitcher.isBusy` agar refresh monitor jaringan tidak menimpa status selama transisi DHCP, serta penanganan `keychainAccessRequired` dan `associationFailed`.
+  - Menghubungkan `setWorkMode(_:)` agar otomatis pindah ke `officeSSID` (`SAT_WIFI`) saat Mode Kerja ON dan ke `guestSSID` (`SAT Guest`, opsional) saat Mode Kerja OFF bila sedang berada di jaringan kantor dan `autoSwitchWiFi` aktif.
+- **`ProxyViews.swift` & `SystemIntegrationTests.swift`**:
+  - Menambah toggle perpindahan Wi-Fi otomatis, field `guestSSID` opsional, tombol **Sambungkan ke `SAT_WIFI`**, dan pintasan menu konteks tombol kopi; menambah `testWorkModeAutomaticallySwitchesBetweenOfficeAndGuestWiFi` dan `testWorkModeHandlesKeychainAccessRequiredAndAssociationFailure`.
+- **Verifikasi aktual:**
+  - `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project ClipDesk.xcodeproj -scheme ClipDesk -derivedDataPath .build/ProxyWriteDerivedData -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO -resultBundlePath .build/EnterpriseWiFiFix.xcresult test`: **80 lulus, 0 gagal, 0 dilewati** (`.build/EnterpriseWiFiFix.xcresult`).
+  - `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project ClipDesk.xcodeproj -scheme ClipDesk -configuration Release -derivedDataPath .build/ProxyWriteDerivedData -destination 'platform=macOS,arch=arm64' build`: **BUILD SUCCEEDED**.
+  - `codesign --verify --strict --deep --verbose=2` lulus untuk Release `.app` dan `/Applications/ClipDesk.app`; arsip distribusi diperbarui di `.build/ClipDesk-0.1.0-Release.zip`.
+- **Belum terverifikasi langsung:** Uji asosiasi 802.1X Enterprise nyata (`SAT Guest` ↔ `SAT_WIFI`) beserta persetujuan 1x Keychain **"Always Allow"** di aplikasi Release `/Applications/ClipDesk.app` setelah pengguna me-relaunch proses yang sedang berjalan (PID `36670`).
+
+## 2026-12-09 · Perbaikan crash `CFRetain(NULL)` CoreWLAN, percepatan pemindaian Wi-Fi, & pengingat Helper/Lokasi · PARTIAL
+
+Investigasi laporan crash macOS (`ClipDesk-2026-12-09-081544*.ips` dan `082924.ips`) serta status LaunchServices (`sfltool dumpbtm`, `ps aux`):
+
+- **Akar masalah yang ditemukan:**
+  1. **Crash `SIGTRAP` (`*** CFRetain() called with NULL ***` di `EAPOLClientItemIDCreateWithWLANSSID`)**: ketika `/Applications/ClipDesk.app` belum memiliki izin Layanan Lokasi, CoreWLAN menyensor `CWNetwork.ssid` dan `CWNetwork.ssidData` menjadi `nil`. Pemindaian fallback menerima `$0.ssid == nil`, sehingga `associate(toEnterpriseNetwork:)` menerima `ssidData == NULL` dari `CWNetwork` dan langsung crash setelah pengguna memasukkan kata sandi Keychain.
+  2. **Touch ID berulang & proses duplikat:** `ClipDeskProxyHelper` belum diaktifkan oleh pengguna dari Pengaturan (`sfltool dumpbtm` hanya mencatat `app` login item lama), setiap crash menghilangkan sesi otorisasi di memori sehingga Touch ID muncul ulang, dan proses aktif PID `38004` ternyata berjalan dari build Debug lama `DerivedData` (5 Des) alih-alih `/Applications/ClipDesk.app`.
+  3. **Proses lambat:** pemindaian penuh semua kanal (`scanForNetworks(withName: nil)`) dijalankan lebih dahulu sebelum probe terarah, dan `waitForAssociation` menunggu hingga 6–8 detik.
+- **Perbaikan (`WiFiContext.swift`, `ProxySwitcher.swift`, `ProxyViews.swift`, `SystemIntegrationTests.swift`):**
+  - `connectToNetwork(ssid:)` kini meminta izin Lokasi (`requestWhenInUseAuthorization`) jika masih `.notDetermined`, mengembalikan `.locationRequired` secara aman bila belum diizinkan, serta mewajibkan `network.ssid == target && network.ssidData != nil` agar `CFRetain(NULL)` tidak pernah terjadi.
+  - `findBestNetwork` memakai directed scan cepat (`scanForNetworks(withName: target)`) terlebih dahulu dengan fallback full scan bila diperlukan, dan `waitForAssociation` selesai secepat `ssid == target && serviceActive()`.
+  - `ProxyViews.swift` memindahkan `helperSection` ke bagian atas Pengaturan Mode Kerja saat helper belum aktif, menambah pintasan *"Aktifkan Mode Tanpa Sidik Jari…"* pada menu klik kanan ikon kopi, serta tombol langsung *"Buka Pengaturan Layanan Lokasi"* bila izin Lokasi ditolak.
+  - Menambah asersi `.locationRequired` pada `testWorkModeHandlesKeychainAccessRequiredAndAssociationFailure`.
+- **Verifikasi aktual:**
+  - `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project ClipDesk.xcodeproj -scheme ClipDesk -derivedDataPath .build/ProxyWriteDerivedData -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO -resultBundlePath .build/LocationTimeoutFix.xcresult test`: **80 lulus, 0 gagal, 0 dilewati** (`.build/LocationTimeoutFix.xcresult`).
+  - `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project ClipDesk.xcodeproj -scheme ClipDesk -configuration Release -derivedDataPath .build/ProxyWriteDerivedData -destination 'platform=macOS,arch=arm64' build`: **BUILD SUCCEEDED**.
+  - `codesign --verify --strict --deep --verbose=2` lulus untuk Release `.app` dan `/Applications/ClipDesk.app`; arsip `.build/ClipDesk-0.1.0-Release.zip` diperbarui.
+- **Temuan pembaruan lanjutan (10:53):**
+  - Menambah timeout 20 detik + aktivasi app pada `LocationPermissionRequester` (`WiFiContext.swift`) agar permintaan izin Lokasi pada app menu bar tidak pernah menggantung.
+  - Menambah `attemptAutoRegisterHelperIfInstalled()` 1x saat berjalan dari `/Applications/` serta menampilkan kode error `SMAppService.daemon` asli bila macOS menolak registrasi LaunchDaemon tanpa notarisasi Developer ID (mengonfirmasi aturan `authenticate-admin-nonshared` pada `system.services.systemconfiguration.network`).
+- **Belum terverifikasi langsung:** Uji klik Mode Kerja langsung di `/Applications/ClipDesk.app` (setelah menutup proses `PID 38546` dari build `DerivedData` 8 Des 22:23), apakah `SMAppService.daemon` masuk ke `requiresApproval`/`enabled` dengan Personal Team pada macOS 27.0.1, dan asosiasi 802.1X `SAT_WIFI` + *Always Allow* Keychain.
+
+## 2026-12-12 · Helper Sistem `/Library/LaunchDaemons`, Diagnostik Wi-Fi/Helper, perbaikan UX & kebersihan cache · PARTIAL
+
+Pelaksanaan paket perbaikan **1 + 2A + 3** atas persetujuan pemilik:
+
+- **1. Helper Sistem tanpa sidik jari berulang ([ProxyHelperProtocol.swift](../ClipDeskProxyHelper/ProxyHelperProtocol.swift), [ProxySwitcher.swift](../ClipDesk/Features/ProxySwitcher/ProxySwitcher.swift), [scripts/install-proxy-helper.sh](../scripts/install-proxy-helper.sh), [ADR 0009](adr/0009-proxy-switcher-authorization.md)):**
+  - Menambah dukungan deteksi dan pemasangan/penghapusan satu kali `ClipDeskProxyHelper` ke `/Library/PrivilegedHelperTools/com.syaifullohrohmat.clipdesk.proxyhelper` (`root:wheel` `0755`) + `/Library/LaunchDaemons/com.syaifullohrohmat.clipdesk.proxyhelper.plist` (`root:wheel` `0644`), baik lewat tombol 1-klik **"Pasang Helper Sistem (1x Admin)"** di Pengaturan maupun lewat script `sudo scripts/install-proxy-helper.sh` (termasuk `--uninstall`), serta XPC `ping()` untuk memverifikasi konektivitas helper.
+- **2A. Panel Diagnostik Wi-Fi & Helper ([WiFiContext.swift](../ClipDesk/Features/ProxySwitcher/WiFiContext.swift), [ProxyViews.swift](../ClipDesk/Features/ProxySwitcher/ProxyViews.swift)):**
+  - Menambah `WiFiDiagnosticReport` dan `diagnose(targetSSID:)` (non-interaktif, tanpa menampilkan atau mencatat kredensial) serta `DisclosureGroup("Diagnostik Wi-Fi & Helper")` di Pengaturan → Proxy Switcher yang menampilkan lokasi bundel aktif, status XPC Helper, status Layanan Lokasi OS & izin ClipDesk, antarmuka/SSID aktif, deteksi & tipe keamanan target `SAT_WIFI`, keberadaan metadata profil EAP Keychain, serta pintasan langsung ke **Layanan Lokasi** dan **Wi-Fi macOS**.
+- **3. Perbaikan bug aplikasi & kebersihan lingkungan ([AppDelegate.swift](../ClipDesk/App/AppDelegate.swift), [DirectPaste.swift](../ClipDesk/Core/System/DirectPaste.swift), [SettingsPanel.swift](../ClipDesk/Features/Settings/SettingsPanel.swift), [WorkspacePanel.swift](../ClipDesk/Features/Workspace/WorkspacePanel.swift)):**
+  - Menghapus `proxy.invalidate()` dari `popoverDidClose` agar status proxy/Wi-Fi tidak hilang saat berpindah ke jendela Mode Penuh atau menutup popover (tetap membatalkan sesi otorisasi pada `suspendCapture` & `applicationWillTerminate`).
+  - Memperpanjang batas tunggu kembalinya fokus pada `DirectPaste.deliverAfterClosingPanel()` dari `240ms` (`4 × 60ms`) menjadi `600ms` (`10 × 60ms`).
+  - Menambah penjelasan teks saat toggle *"Simpan gambar"* terkunci selama perekaman aktif, menambah `.contextMenu` pada seluruh area kartu riwayat/koleksi, serta menjaga fokus keyboard daftar saat mengganti filter/folder.
+  - Membersihkan folder `DerivedData` lama (`ClipDesk-dapswzgrigqcnucadictuxihmqpn`), membatalkan registrasi bundel `.build` di LaunchServices, dan membersihkan domain `UserDefaults` sisa tes (`clipdesk.test.*`, `clipdesk.audit.*`).
+- **Verifikasi aktual:**
+  - `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project ClipDesk.xcodeproj -scheme ClipDesk -derivedDataPath .build/ProxyWriteDerivedData -destination 'platform=macOS,arch=arm64' -parallel-testing-enabled NO -resultBundlePath .build/HelperDiagPolish2.xcresult test`: **81 lulus, 0 gagal, 0 dilewati** (`.build/HelperDiagPolish2.xcresult`, termasuk `testSystemHelperInstallUninstallAndDiagnostics`).
+  - `DEVELOPER_DIR=/Applications/Xcode.app/Contents/Developer xcodebuild -project ClipDesk.xcodeproj -scheme ClipDesk -configuration Release -derivedDataPath .build/ProxyWriteDerivedData -destination 'platform=macOS,arch=arm64' build`: **BUILD SUCCEEDED**.
+  - `codesign --verify --strict --deep --verbose=2` lulus untuk Release `.app` dan `/Applications/ClipDesk.app`; arsip `.build/ClipDesk-0.1.0-Release.zip` diperbarui.
+- **Belum terverifikasi langsung:** Pemasangan 1x Helper Sistem (`/Library/LaunchDaemons/`) dengan izin admin oleh pemilik setelah relaunch `/Applications/ClipDesk.app` (menggantikan proses PID `676` sebelumnya) serta uji langsung hasil panel Diagnostik untuk `SAT_WIFI`.

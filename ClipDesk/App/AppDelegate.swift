@@ -218,7 +218,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSPopoverDelegate {
 
     func popoverDidClose(_ notification: Notification) {
         coordinator.panelClosed()
-        proxy.invalidate()
         let previous = previousApplication
         previousApplication = nil
         let shouldRestore = restoreFocusOnClose
